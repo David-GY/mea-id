@@ -1,0 +1,12 @@
+﻿{
+  "name": "MEA App",
+  "repository": "..",
+  "plannerModel": "claude-sonnet-5-5",
+  "frontendModel": "gemini-4-neon-medium",
+  "context": [
+    "Static PWA deployed via GitHub Pages, with Google Apps Script and Sheets for the tracker and inventory, and Supabase school authentication.",
+    "Frontend starting points: index.html, id-tracker.html, inventory.css, dashboard.css, appearance.css, and UI rendering in inventory.js and dashboard.js.",
+    "Backend and data-flow starting points: apps-script/sus-dashboard-reference.gs, apps-script/inventory-v2.gs, workflow.js, dashboard-model.js, dashboard-rules.js, and school-auth.js. Assign shared client/server files explicitly.",
+    "Run focused Node fixture tests first, then node --test tests/*.test.js from the repository root. Use tests/serve-workflow-fixture.js for local browser checks. Use fixture records for data checks. Treat deployments and live data mutations as separate tasks."
+  ]
+}
