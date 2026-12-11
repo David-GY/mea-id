@@ -165,13 +165,19 @@
       let changed = false;
       try {
         while (!window.meaCheckoutBusy?.() && navigator.onLine && state.lastId?.idNumber === owner) {
-          const item = getPendingOrders().find(entry => entry.payload.idNumber === owner);
+          const item = getPendingOrders().find(entry => entry.payload.idNumber === owner &&
+            (!entry.payload.checkoutSource || entry.payload.checkoutSource === getInventoryScriptUrl()));
           if (!item) break;
           try {
+            const source = getInventoryScriptUrl();
             const identity = await window.meaPendingOrderIdentity(owner);
+            if (state.lastId?.idNumber !== owner || source !== getInventoryScriptUrl()) break;
             const response=await trySubmitOrderToSheet({...item.payload, ...identity}, item.clientId);
             if(Array.isArray(item.payload.groups)) {
               const results=MeaCart.checkoutResults(item.payload.groups,response.results), retry=[];
+              const exhaustsRetries = (item.attempts || 0) + 1 >= MAX_ORDER_ATTEMPTS;
+              window.meaQueueCheckoutResults?.(item.payload, results.map(result =>
+                !result.ok && result.retryable !== false && exhaustsRetries ? {...result, manualRetry:true} : result));
               item.payload.groups.forEach((group,index)=>{
                 const result=results[index];
                 if(result.ok)return;
@@ -413,6 +419,7 @@
   }
 
   function updateHomeCardStates() {
+    const staffSection = document.getElementById('home-staff-tools');
     const trackerCard = document.getElementById('home-nav-idtracker');
     const trackerSub = document.getElementById('idtracker-sub');
     const dashCard = document.getElementById('home-nav-dashboard');
@@ -421,8 +428,17 @@
 
     const trackerOk = canOpenTracker(state.lastId);
     const dashOk = canOpenDashboard(state.lastId);
+    const hasStaffAccess = trackerOk || dashOk;
+    if (staffSection) {
+      staffSection.hidden = !hasStaffAccess;
+      staffSection.setAttribute('aria-hidden', hasStaffAccess ? 'false' : 'true');
+    }
+    trackerCard.hidden = !trackerOk;
     trackerCard.classList.toggle('disabled', !trackerOk);
+    trackerCard.setAttribute('aria-disabled', trackerOk ? 'false' : 'true');
+    dashCard.hidden = !dashOk;
     dashCard.classList.toggle('disabled', !dashOk);
+    dashCard.setAttribute('aria-disabled', dashOk ? 'false' : 'true');
     document.querySelectorAll('.restricted-dashboard-nav').forEach(btn => {
       btn.classList.toggle('disabled', !dashOk);
       btn.setAttribute('aria-hidden', dashOk ? 'false' : 'true');
@@ -566,7 +582,10 @@
       if (tokenInput) tokenInput.value = getInventoryToken();
     }
     if (view === 'home') { updateHomeCardStates(); scheduleHistoryPrefetch(); }
-    if (view === 'history') setHistoryTab('personal');
+    if (view === 'history') {
+      setHistoryTab('personal');
+      window.meaRenderCheckoutResult?.();
+    }
     if (view === 'cart') renderCart();
     if (view === 'checkout') renderCheckout();
     if (view === 'catalog') loadInventory();
@@ -752,10 +771,10 @@
         <div class="history-item-side">
           <div ${rec.requestOnly ? `data-verification-item="${escapeHtml(rec.itemId || '')}" data-verification-status="${escapeHtml(rec.requestStatus || 'PENDING')}" data-verification-returned="${rec.caseType === 'BORROWING' && rec.resolved ? 'true' : 'false'}"` : ''} class="history-item-case ${rec.resolved ? 'resolved' : 'pending'}">${escapeHtml(caseLabel)}</div>
           <div class="history-item-date">${when}</div>
-          ${rec.caseType === 'BORROWING' ? `<div>${MeaCart.outstanding(rec)} remaining</div>` : ''}
+          ${rec.caseType === 'BORROWING' ? `<div>Returned ${Number(rec.returnedQty) || 0} of ${Number(rec.borrowedQty ?? rec.qty) || 0} · ${MeaCart.outstanding(rec)} still out</div>` : ''}
           <div class="history-record-actions">${rec.canEdit && !rec.requestOnly && !rec.deleted ? `<button type="button" class="btn-secondary" data-record-action="edit" data-record-id="${escapeHtml(rec.recordId)}">Edit</button>` : ''}
           ${rec.canDelete && !rec.requestOnly ? `<button type="button" class="btn-secondary" data-record-action="${rec.deleted?'restore':'delete'}" data-record-id="${escapeHtml(rec.recordId)}">${rec.deleted?'Restore':'Delete'}</button>` : ''}
-          ${canReturn ? `<button type="button" class="btn-secondary history-return" data-return-id="${escapeHtml(rec.recordId)}">Return</button>` : ''}
+          ${canReturn ? `<button type="button" class="btn-secondary history-return" data-return-id="${escapeHtml(rec.recordId)}">Return items</button>` : ''}
           </div>${rec.requestOnly ? `${rec.reason ? `<div class="history-request-reason">${escapeHtml(rec.reason)}</div>` : ''}<div class="history-request-notes">${rec.requestStatus === 'VERIFIED' ? escapeHtml(rec.reviewNote || 'No notes added.') : rec.requestStatus === 'DECLINED' ? escapeHtml(rec.reviewNote || 'No notes added.') : 'Borrow notes will appear here once accepted.'}</div>${rec.canReview ? `<button type="button" class="btn-secondary" data-special-review="${escapeHtml(rec.recordId)}">Review request</button>` : ''}` : ''}
 
         </div>
@@ -920,12 +939,12 @@
       }
 
       btn.disabled = true;
-      btn.textContent = 'CHECKING…';
+      btn.textContent = 'Checking member ID…';
 
       const result = await fetchIdLookup(idValue);
 
       btn.disabled = false;
-      btn.textContent = 'ENTER';
+      btn.textContent = 'Continue with member ID';
 
       if (result.status === 'NOT_CONFIGURED') {
         err.textContent = 'ID Tracker isn\'t set up yet — contact an admin.';
@@ -949,7 +968,7 @@
       window.meaSwitchAccount?.();
       renderIdentity();
       input.value = '';
-      showView('home');
+      showView(window.location.hash === '#inventory' ? 'catalog' : 'home');
     }
 
     btn.addEventListener('click', attemptLogin);
@@ -1244,23 +1263,46 @@
 
   function renderCatalog() {
     const container = document.getElementById('catalog-container');
+    const searchInput = document.getElementById('catalog-search');
+    const clearBtn = document.getElementById('catalog-search-clear');
+    if (searchInput && document.activeElement !== searchInput && searchInput.value !== (state.catalogSearch || '')) {
+      searchInput.value = state.catalogSearch || '';
+    }
+    if (clearBtn) {
+      clearBtn.style.display = state.catalogSearch ? 'flex' : 'none';
+    }
     const debugMsg = window.__meaInventoryDebugError;
-    const debugHtml = debugMsg
-      ? `<div class="inventory-refresh-error" role="status"><img class="svg-icon icon-inline" src="icons/ui/warning.svg" alt="">Could not refresh inventory. ${escapeHtml(debugMsg)}</div>`
+    const statusHtml = debugMsg
+      ? `<div class="inventory-status-banner inventory-refresh-error" role="status">Could not refresh supplies. ${escapeHtml(debugMsg)}</div>`
       : '';
-
     const countEl = document.getElementById('catalog-result-count');
+    const itemMetaHtml = (item) => {
+      const needsApproval = MeaCart.requiresManualVerification(item);
+      const qtyText = MeaCart.availability(item.qtyDisplay ?? item.qtyAvailable, needsApproval).text;
+      const actionLabel = needsApproval ? 'Borrow only' : item.actionLabel || 'Borrow or consume';
+      const approvalHtml = needsApproval
+        ? '<span class="item-badge manual-verification item-badge-approval">SUS approval required</span>'
+        : '';
+      return `
+        <div class="item-qty">${escapeHtml(qtyText)}</div>
+        <div class="item-meta-row">
+          <span class="item-badge item-badge-action">${escapeHtml(actionLabel)}</span>
+          ${approvalHtml}
+        </div>
+        <div class="item-location">${escapeHtml(item.location || 'Location unassigned')}</div>`;
+    };
 
     if (!state.inventory.length) {
-      if (window.meaRenderEmptyCatalogGame) {
+      if (!debugMsg && window.meaRenderEmptyCatalogGame) {
         container.className = 'item-grid';
-        container.innerHTML = debugHtml;
+        container.innerHTML = statusHtml;
         window.meaRenderEmptyCatalogGame(container);
-        if (countEl) countEl.textContent = 'No inventory loaded';
+        if (countEl) countEl.textContent = 'No supplies loaded';
         return;
       }
-      container.innerHTML = debugHtml + '<div class="empty-state"><img class="svg-icon" src="icons/ui/archive-box.svg" alt="">' + (debugMsg ? 'No saved inventory available. Connect and tap Refresh.' : 'Inventory is empty') + '</div>';
-      if (countEl) countEl.textContent = 'Tap an item to borrow or consume';
+      container.className = 'item-list';
+      container.innerHTML = statusHtml + '<div class="empty-state" role="status"><img class="svg-icon" src="icons/ui/archive-box.svg" alt="">' + (debugMsg ? 'No saved supplies available offline. Reconnect and refresh.' : 'No supplies are listed in the catalog right now.') + '</div>';
+      if (countEl) countEl.textContent = debugMsg ? 'Refresh failed — no saved supplies' : 'No supplies available';
       return;
     }
 
@@ -1270,40 +1312,36 @@
     if (countEl) {
       countEl.textContent = filtered
         ? visible.length + (visible.length === 1 ? ' item found' : ' items found')
-        : 'Tap an item to borrow or consume';
+        : visible.length + (visible.length === 1 ? ' supply available' : ' supplies available') + ' · Tap an item to borrow or consume';
     }
 
     if (!visible.length) {
       container.className = state.catalogFormat === 'grid' ? 'item-grid' : 'item-list';
-      container.innerHTML = debugHtml + `
-        <div class="empty-state" style="grid-column:1/-1;">
+      container.innerHTML = statusHtml + `
+        <div class="empty-state" role="status" style="grid-column:1/-1;">
           <img class="svg-icon" src="icons/ui/search.svg" alt="">
-          No items match${state.catalogCategory !== 'all' ? ' "' + escapeHtml(state.catalogCategory) + '"' : ''}${state.catalogSearch.trim() ? ' "' + escapeHtml(state.catalogSearch.trim()) + '"' : ''}
-          <button type="button" class="btn-secondary" style="margin-top:14px;max-width:200px;" onclick="clearCatalogFilters()">Clear filters</button>
+          <div>No supplies match${state.catalogCategory !== 'all' ? ' "' + escapeHtml(state.catalogCategory) + '"' : ''}${state.catalogSearch.trim() ? ' "' + escapeHtml(state.catalogSearch.trim()) + '"' : ''}.</div>
+          <button type="button" class="btn-secondary catalog-inline-btn" style="margin-top:14px;max-width:220px;" onclick="clearCatalogFilters()">Clear filters</button>
         </div>`;
       return;
     }
 
     if (state.catalogFormat === 'grid') {
       container.className = 'item-grid';
-      container.innerHTML = debugHtml + visible.map(item => `
+      container.innerHTML = statusHtml + visible.map(item => `
         <div class="item-card" role="button" tabindex="0" onclick="openItemSheet('${escapeAttr(item.id)}')">
           <div class="item-title">${escapeHtml(item.title)}</div>
-          ${MeaCart.requiresManualVerification(item) ? '<div class="manual-verification">Special Inventory · Manual verification required</div>' : ''}
-          <div class="item-qty">${escapeHtml(MeaCart.availability(item.qtyDisplay ?? item.qtyAvailable, MeaCart.requiresManualVerification(item)).text)}</div>
-          <div class="item-location">${escapeHtml(item.location || 'Location unassigned')}</div>
+          ${itemMetaHtml(item)}
           ${cartQty(item.id) ? `<span class="in-cart-badge">${cartQty(item.id)} in cart</span>` : ''}
         </div>
       `).join('');
     } else {
       container.className = 'item-list';
-      container.innerHTML = debugHtml + visible.map(item => `
+      container.innerHTML = statusHtml + visible.map(item => `
         <div class="item-row" role="button" tabindex="0" onclick="openItemSheet('${escapeAttr(item.id)}')">
           <div class="item-info">
             <div class="item-title">${escapeHtml(item.title)}</div>
-          ${MeaCart.requiresManualVerification(item) ? '<div class="manual-verification">Special Inventory · Manual verification required</div>' : ''}
-            <div class="item-qty">${escapeHtml(MeaCart.availability(item.qtyDisplay ?? item.qtyAvailable, MeaCart.requiresManualVerification(item)).text)}</div>
-            <div class="item-location">${escapeHtml(item.location || 'Location unassigned')}</div>
+            ${itemMetaHtml(item)}
           </div>
           ${cartQty(item.id) > 0 ? `<div class="in-cart-badge">${cartQty(item.id)} in cart</div>` : ''}
         </div>
@@ -1421,7 +1459,7 @@
   }
 
   function maybeShowInstallBanner() {
-    if (!state.lastId || !isMobileViewport() || isStandalonePwa() || wasInstallBannerRecentlyDismissed()) return;
+    if (state.view !== 'settings' || !state.lastId || !isMobileViewport() || isStandalonePwa() || wasInstallBannerRecentlyDismissed()) return;
     const ios = isIOS();
     // Unsupported browsers still get manual installation help. // Android/Chrome with nothing to prompt yet
     const banner = document.getElementById('install-banner');

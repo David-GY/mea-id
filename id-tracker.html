@@ -1056,13 +1056,14 @@ html { touch-action: manipulation; }
   <section id="trackerOperations" hidden>
   <div class="destination-toolbar"><button class="change-destination" onclick="chooseDestination()">‹ Choose another destination</button></div>
   <div class="mode-banner"><span class="mode-icon"><img id="destinationIcon" src="icons/ui/archive-box.svg" alt=""></span><div><span>Moving IDs to</span><h1 id="destinationTitle" tabindex="-1">Inventory</h1><p id="destinationDescription">Return IDs to SUS storage.</p></div><span class="mode-tag" id="destinationSheet">INVENTORY</span></div>
-  <div class="sync-pill" id="syncPill" onclick="syncPillClick()">
-    <div class="sync-dot" id="syncDot"></div>
+  <button type="button" class="sync-pill" id="syncPill" onclick="syncPillClick()">
+    <span class="sync-dot" id="syncDot"></span>
     <span id="syncPillText">0 pending</span>
-  </div>
+  </button>
+  <div id="scanQueueDetails" role="status"></div>
 
   <div class="offline-banner" id="offlineBanner">
-    <img class="tracker-svg icon-inline" src="icons/ui/wifi.svg" alt="">You're offline — scans are being saved on this device and will sync automatically once you're back online.
+    <img class="tracker-svg icon-inline" src="icons/ui/wifi.svg" alt="">You're offline. Saved scans will sync when your connection and tracker access return.
   </div>
 
   <!-- Scan zone -->
@@ -1508,6 +1509,8 @@ function continueOffline() {
   // Provisional entry — lets scanning start immediately, verifies for real
   // the moment the connection comes back (see the 'online' listener below).
   try { sessionStorage.setItem('mea_offline_provisional', '1'); } catch(e) {}
+  trackerActor = document.getElementById('gateInput').value.trim();
+  if (!trackerActor) { toast('Enter your member ID to save scans offline.', 'info'); return; }
   hideGate();
   toast('Continuing offline — will verify when reconnected', 'info');
 }
@@ -1526,7 +1529,9 @@ window.addEventListener('online', () => {
     .then(json => {
       try { sessionStorage.removeItem('mea_offline_provisional'); } catch(e) {}
       if (json.ok && json.allowed) {
+        trackerActor = idToVerify;
         setCachedAccess(idToVerify, json.name || '');
+        flushQueue();
         toast('Access verified — welcome, ' + (json.name || idToVerify) + '!', 'ok');
       } else {
         toast('Could not verify access — please reopen the app', 'fail');
@@ -1557,7 +1562,9 @@ async function submitGate() {
     const json = await res.json();
 
     if (json.ok && json.allowed) {
+      trackerActor = id;
       setCachedAccess(id, json.name || '');
+      flushQueue();
       okBox.textContent = 'Welcome, ' + (json.name || id) + '!';
       okBox.classList.add('show');
       hideGate();
@@ -1625,121 +1632,124 @@ function lookupMemberName(id) {
 // `let`/`const` temporal-dead-zone error) every time the app opened while
 // online, silently skipping the initial queue flush and roster refresh.
 // ────────────────────────────────────────────
-const QUEUE_KEY = 'mea_pending_scans';
-const FAILED_QUEUE_KEY = 'mea_failed_scans';
-const MAX_SCAN_ATTEMPTS = 5; // after this many failures, an item stops blocking the rest of the queue
+const SCAN_PREFIX = 'mea_scan_move_v1:';
+let trackerActor = '';
+let isFlushing = false;
 
-function getQueue() {
-  try { return JSON.parse(localStorage.getItem(QUEUE_KEY) || '[]'); }
-  catch(e) { return []; }
+function scanOwner() {
+  return trackerActor || '';
 }
 
-function saveQueue(q) {
-  try { localStorage.setItem(QUEUE_KEY, JSON.stringify(q)); } catch(e) {}
-  updateSyncPill();
+function currentScope(owner, backend) {
+  if (!owner || owner !== scanOwner() || backend !== cfg.url) return false;
+  const access = authParams();
+  return access.actorId === owner;
 }
 
-function getFailedQueue() {
-  try { return JSON.parse(localStorage.getItem(FAILED_QUEUE_KEY) || '[]'); }
-  catch(e) { return []; }
+function scopedScans() {
+  const owner = scanOwner();
+  const items = [];
+  for (let i = 0; i < localStorage.length; i++) {
+    const key = localStorage.key(i);
+    if (!key || !key.startsWith(SCAN_PREFIX)) continue;
+    const item = JSON.parse(localStorage.getItem(key));
+    if (item && item.actorId === owner && item.backend === cfg.url && key === SCAN_PREFIX + item.clientId) items.push(item);
+  }
+  return items.sort((a,b) => a.ts - b.ts || a.clientId.localeCompare(b.clientId));
 }
 
-function saveFailedQueue(q) {
-  try { localStorage.setItem(FAILED_QUEUE_KEY, JSON.stringify(q)); } catch(e) {}
+function storeScan(item) {
+  localStorage.setItem(SCAN_PREFIX + item.clientId, JSON.stringify(item));
 }
 
-function enqueueScan(tab, col, data) {
-  const q = getQueue();
-  // Idempotency key — lets a hardened backend recognize and ignore a
-  // duplicate delivery of the same scan if a retry follows a request that
-  // actually succeeded but the client never saw the response.
-  q.push({ tab, col, data, ts: Date.now(), attempts: 0, clientId: (crypto.randomUUID ? crypto.randomUUID() : (Date.now() + '-' + Math.random().toString(36).slice(2))) });
-  saveQueue(q);
+function readMoveAck(reply, item) {
+  const status = reply && reply.status;
+  if (reply && reply.moveId === item.clientId) {
+    const dest = reply.destination === 'WITH_PROJECT' ? 'W/Proj' : reply.destination;
+    if (reply.ok === true && (status === 'accepted' || status === 'replayed') && dest === item.tab) return {accepted:true};
+    if (status === 'rejected' || status === 'conflict') return {blocked:true, message:reply.error || 'SUS needs to review this move.'};
+  }
+  return {message:reply?.error || 'No matching confirmation yet.'};
 }
 
 function updateSyncPill() {
-  const q = getQueue();
-  const failed = getFailedQueue();
   const pill = document.getElementById('syncPill');
-  const dot = document.getElementById('syncDot');
-  const text = document.getElementById('syncPillText');
   if (!pill) return;
-
-  if (q.length === 0 && failed.length === 0) {
-    pill.classList.remove('show');
-    return;
+  const detail = document.getElementById('scanQueueDetails');
+  const label = document.getElementById('syncPillText');
+  try {
+    const items = scopedScans();
+    const waiting = items.filter(item => !item.blocked);
+    const issues = items.filter(item => item.blocked);
+    const old = ['mea_pending_scans','mea_failed_scans'].some(key => JSON.parse(localStorage.getItem(key) || '[]').length);
+    const lines = issues.map(item => item.data + ' · ' + LABELS[item.tab] + ' · ' + item.message);
+    const delayed = waiting.find(item => item.message);
+    if (delayed) lines.push(delayed.message);
+    if (old) lines.push('Older scans on this device have no verified owner. Ask SUS to reconcile the saved IDs.');
+    if (detail) detail.textContent = lines.join(' · ');
+    label.textContent = waiting.length ? waiting.length + ' waiting to sync' + (navigator.onLine ? ' · Retry' : '') : issues.length + ' need attention';
+    pill.className = 'sync-pill' + (items.length ? ' show' : '') + (navigator.onLine ? ' syncing' : ' offline');
+  } catch (_) {
+    label.textContent = 'Unable to read saved scans on this device';
+    pill.className = 'sync-pill show offline';
   }
-  pill.classList.add('show');
-  pill.className = 'sync-pill show ' + (navigator.onLine ? 'syncing' : 'offline');
-  dot.className = 'sync-dot' + (navigator.onLine ? ' pulse' : '');
-  const parts = [];
-  if (q.length) parts.push(q.length + ' pending');
-  if (failed.length) parts.push(failed.length + ' failed — tap to retry');
-  text.textContent = parts.join(', ') + (q.length && navigator.onLine ? ' — tap to sync' : (q.length ? ' — waiting for connection' : ''));
 }
 
-let isFlushing = false;
+async function deliverScan(item) {
+  const key = SCAN_PREFIX + item.clientId;
+  if (!currentScope(item.actorId, item.backend) || !localStorage.getItem(key)) return false;
+  let result;
+  try {
+    const payload = Object.assign({}, item.columns, authParams(), {
+      action:'moveTracker', moveId:item.clientId, clientId:item.clientId, sheet:item.tab, col:item.col, data:item.data
+    });
+    const response = await fetch(item.backend, {method:'POST', headers:{'Content-Type':'text/plain;charset=UTF-8'}, body:JSON.stringify(payload)});
+    result = response.ok ? readMoveAck(await response.json(), item) : {message:'Connection interrupted. Confirmation is pending.'};
+  } catch (_) {
+    result = {message:'Connection interrupted. Confirmation is pending.'};
+  }
+  if (!currentScope(item.actorId, item.backend) || !localStorage.getItem(key)) return false;
+  if (result.accepted) {
+    localStorage.removeItem(key);
+    addLog(item.data, 'ok', item.tab, 'Moved to ' + LABELS[item.tab]);
+    saveScan(item.tab, item.data);
+    toast('Moved to ' + LABELS[item.tab], 'ok');
+    return true;
+  }
+  item.blocked = !!result.blocked;
+  item.message = result.message;
+  storeScan(item);
+  if (result.blocked) {
+    addLog(item.data, 'fail', item.tab, result.message);
+    toast(result.message, 'fail');
+  }
+  return false;
+}
+
 async function flushQueue() {
-  if (isFlushing || !navigator.onLine) return;
-  const q = getQueue();
-  if (!q.length || !cfg.url) return;
-
+  if (isFlushing || !navigator.onLine || !cfg.url) return;
+  const owner = scanOwner(), backend = cfg.url;
+  if (!currentScope(owner, backend)) return;
   isFlushing = true;
-  updateSyncPill();
-
-  while (true) {
-    const current = getQueue();
-    if (!current.length) break;
-    const item = current[0];
-
-    try {
-      const params = new URLSearchParams(Object.assign(
-        { action: 'tracker', sheet: item.tab, col: item.col, data: item.data, clientId: item.clientId },
-        sheetColParams(), authParams()
-      ));
-      const res = await fetch(cfg.url + '?' + params.toString());
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      // success — remove this item from the front of the queue
-      const remaining = getQueue();
-      remaining.shift();
-      saveQueue(remaining);
-    } catch(err) {
-      // Track attempts per item so one permanently-broken item (bad data,
-      // a since-deleted sheet) can't block every item behind it forever —
-      // after MAX_SCAN_ATTEMPTS it moves to a "failed" bucket the person
-      // can inspect and retry manually from the sync pill / Saved IDs.
-      const remaining = getQueue();
-      if (remaining.length && remaining[0].clientId === item.clientId) {
-        remaining[0].attempts = (remaining[0].attempts || 0) + 1;
-        if (remaining[0].attempts >= MAX_SCAN_ATTEMPTS) {
-          const failedItem = remaining.shift();
-          const failedQ = getFailedQueue();
-          failedQ.push(failedItem);
-          saveFailedQueue(failedQ);
-          saveQueue(remaining);
-          continue; // keep going — try the next item instead of stalling
-        }
-        saveQueue(remaining);
+  try {
+    const drain = async () => {
+      // Independent IDs can advance while an earlier move awaits confirmation.
+      // Keep a single ID's subsequent moves in scan order.
+      const heldIds = new Set();
+      for (const item of scopedScans()) {
+        if (!currentScope(owner, backend)) break;
+        if (item.blocked || heldIds.has(item.data)) continue;
+        if (!await deliverScan(item)) heldIds.add(item.data);
       }
-      break; // still within retry budget — stop, keep it queued, try again later
-    }
+    };
+    if (navigator.locks) await navigator.locks.request('mea-tracker-sync:' + backend + ':' + owner, drain);
+    else await drain();
+  } catch (_) {
+    toast('Couldn’t update saved scans on this device. Check before scanning again.', 'fail');
+  } finally {
+    isFlushing = false;
+    updateSyncPill();
   }
-
-  isFlushing = false;
-  updateSyncPill();
-}
-
-// Moves every item in the failed bucket back into the live queue and
-// resets its attempt count — used by the "tap to retry" affordance.
-function retryFailedQueue() {
-  const failed = getFailedQueue();
-  if (!failed.length) return;
-  const q = getQueue();
-  failed.forEach(item => { item.attempts = 0; q.push(item); });
-  saveQueue(q);
-  saveFailedQueue([]);
-  toast('Retrying ' + failed.length + ' failed scan(s)…', 'info');
-  flushQueue();
 }
 
 function updateOfflineBanner() {
@@ -1754,11 +1764,15 @@ window.addEventListener('offline', () => { updateOfflineBanner(); updateSyncPill
 // mobile browsers are inconsistent about this)
 setInterval(() => { if (navigator.onLine) flushQueue(); }, 20000);
 
-function syncPillClick() {
-  const failed = getFailedQueue();
-  if (failed.length) { retryFailedQueue(); return; }
-  flushQueue();
-}
+function syncPillClick() { flushQueue(); }
+
+// A signed-out or switched operator must reopen the tracker from Home.
+window.addEventListener('storage', event => {
+  if (event.key === 'mea_login_v1' || event.key === 'mea_cfg2') {
+    trackerActor = '';
+    window.location.replace('index.html');
+  } else if (event.key?.startsWith(SCAN_PREFIX)) updateSyncPill();
+});
 
 // ────────────────────────────────────────────
 // Boot
@@ -1804,6 +1818,7 @@ function syncPillClick() {
   } else {
     const cached = getCachedAccess();
     if (cached && (!carriedId || cached.id === carriedId)) {
+      trackerActor = cached.id;
       hideGate();
     } else if (!navigator.onLine) {
       // Can't verify without a connection — offer a provisional offline
@@ -2071,38 +2086,28 @@ async function handleRead(message, serialNumber) {
 }
 
 async function sendToSheets(data) {
-  if (!activeTab) { chooseDestination(); return; }
+  if (!activeTab) { chooseDestination(); return false; }
+  const actorId = scanOwner();
+  if (!actorId || !cfg.url) {
+    toast('Open the tracker with your member ID before scanning.', 'fail');
+    return false;
+  }
   const tab = activeTab;
-  const col = cfg.cols[tab] || 'A';
-
-  // Save locally first no matter what — this never fails
-  addLog(data, 'ok', tab, '');
-  saveScan(tab, data);
-
-  if (!navigator.onLine) {
-    enqueueScan(tab, col, data);
-    toast(data + ' saved offline — will sync later', 'info');
-    return;
-  }
-
   try {
-    const params = new URLSearchParams(Object.assign(
-      { action: 'tracker', sheet: tab, col: col, data: data },
-      sheetColParams(), authParams()
-    ));
-    const res = await fetch(cfg.url + '?' + params.toString());
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    toast(data + ' → ' + LABELS[tab], 'ok');
-  } catch(err) {
-    // Network blip even though navigator.onLine said we're online — queue it instead of losing it
-    enqueueScan(tab, col, data);
-    toast(data + ' saved offline — will retry', 'info');
+    const item = {actorId, backend:cfg.url, tab, col:cfg.cols[tab] || 'A', columns:sheetColParams(),
+      data, ts:Date.now(), clientId:crypto.randomUUID()};
+    storeScan(item);
+  } catch (_) {
+    toast('Couldn’t save on this device. Keep this ID and try again.', 'fail');
+    return false;
   }
+  addLog(data, 'skip', tab, 'Waiting to sync');
+  updateSyncPill();
+  if (navigator.onLine) await flushQueue();
+  else toast('Saved on this device · Waiting to sync', 'info');
+  return true;
 }
 
-// ────────────────────────────────────────────
-// Manual ID entry (works on any device — iOS, PC, etc.)
-// ────────────────────────────────────────────
 let lastManualSubmit = { data: '', tab: null, ms: 0 };
 
 async function submitManual() {
@@ -2129,7 +2134,10 @@ async function submitManual() {
   document.getElementById('lastPill').style.display = 'inline-flex';
   document.getElementById('lastId').textContent = memberName ? memberName + ' (' + raw + ')' : raw;
 
-  await sendToSheets(raw);
+  if (!await sendToSheets(raw) && !input.value && lastManualSubmit.data === raw) {
+    input.value = raw;
+    lastManualSubmit = {data:'', tab:null, ms:0};
+  }
 }
 
 // ────────────────────────────────────────────
