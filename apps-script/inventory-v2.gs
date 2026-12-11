@@ -215,6 +215,10 @@ function invRoute_(e, post) {
     if (!post) throw invError_('This operation requires POST.');
     invToken_(p);
     var result;
+    if (action === 'maintenanceStatus') {
+      if (!p.idToken || !invResolveAccount_(p.idToken).admin) throw invError_('Administrator access required.', 'UNAUTHORIZED');
+      return invJson_(Object.assign({ok:true}, inventoryMaintenanceStatus()));
+    }
     if(action === 'checkout')invValidateCheckout_(p);
     if (action === 'history') return invJson_(invHistoryResponse_(p));
     var authStarted=Date.now();
@@ -285,6 +289,143 @@ function invCatalog_() {
   return items;
 }
 function invEvents_() { if(invRuntime_ && invRuntime_.events)return invRuntime_.events;var events=invRows_(MEA_INV.journal).map(function(row) { return JSON.parse(row[2]); });if(invRuntime_)invRuntime_.events=events;return events; }
+
+// Run once in the inventory editor after testing a copied workbook. Older
+// journal entries may already have received mail, so start at the current end.
+function setupInventoryReceiptWorker() {
+  return invWithLock_(function() {
+    var props = PropertiesService.getScriptProperties();
+    invEnsure_(invBook_(), '_MEA_RECEIPTS', ['Journal row', 'Event ID', 'Status', 'Updated at', 'Attempts']);
+    if (props.getProperty('MEA_RECEIPT_CURSOR') === null) {
+      props.setProperty('MEA_RECEIPT_CURSOR', String(invSheet_(MEA_INV.journal).getLastRow() + 1));
+    }
+    var exists = ScriptApp.getProjectTriggers().some(function(trigger) {return trigger.getHandlerFunction() === 'runInventoryReceiptWorker';});
+    if (!exists) ScriptApp.newTrigger('runInventoryReceiptWorker').timeBased().everyMinutes(5).create();
+    return {ok:true};
+  });
+}
+
+function invNeedsReceipt_(event) {
+  return event.type === 'ORDER' || event.type === 'RETURN' || (event.type === 'SPECIAL_REVIEW' && event.status === 'VERIFIED');
+}
+
+function runInventoryReceiptWorker() {
+  var props = PropertiesService.getScriptProperties();
+  var leaseMs = 10 * 60 * 1000;
+  var processed = 0;
+  for (; processed < 20; processed++) {
+    var task = invWithLock_(function() {
+      var cursor = Number(props.getProperty('MEA_RECEIPT_CURSOR')), journal = invSheet_(MEA_INV.journal);
+      if (!Number.isInteger(cursor) || cursor < 2 || cursor > journal.getLastRow()) return null;
+      var event = JSON.parse(journal.getRange(cursor, 3).getValue());
+      var ledger = invSheet_('_MEA_RECEIPTS'), last = ledger.getLastRow();
+      var prior = last > 1 ? ledger.getRange(last, 1, 1, 5).getValues()[0] : [];
+      if (!invNeedsReceipt_(event)) {
+        props.setProperty('MEA_RECEIPT_CURSOR', String(cursor + 1));
+        return {};
+      }
+      if (Number(prior[0]) === cursor && prior[1] === event.clientId) {
+        if (prior[2] === 'RETRY') {
+          var attempts = Number(prior[4]) || 1;
+          if (Date.now() - new Date(prior[3]).getTime() < 60000 * Math.pow(2, attempts)) return null;
+          if (MailApp.getRemainingDailyQuota() < 1) return null;
+          ledger.getRange(last, 3, 1, 3).setValues([['SENDING', new Date(), attempts + 1]]);
+          SpreadsheetApp.flush();
+          return {event:event, cursor:cursor, row:last, attempts:attempts + 1};
+        }
+        if (prior[2] === 'SENDING' && Date.now() - new Date(prior[3]).getTime() < leaseMs) return null;
+        if (prior[2] === 'SENDING') ledger.getRange(last, 3, 1, 2).setValues([['UNCERTAIN', new Date()]]);
+        SpreadsheetApp.flush();
+        props.setProperty('MEA_RECEIPT_CURSOR', String(cursor + 1));
+        return {};
+      }
+      // Quota exhaustion is known before dispatch. Retry on the next trigger.
+      if (MailApp.getRemainingDailyQuota() < 1) return null;
+      invAppendRows_(ledger, [[cursor, event.clientId, 'SENDING', new Date(), 1]]);
+      SpreadsheetApp.flush();
+      return {event:event, cursor:cursor, row:last + 1, attempts:1};
+    });
+    if (!task) break;
+    if (!task.event) continue;
+    var dispatchStarted = false, status;
+    try {
+      invReceipt_(task.event, function() {dispatchStarted = true;});
+      status = dispatchStarted ? 'SENT' : 'SKIPPED';
+    } catch (_) {
+      status = dispatchStarted ? 'UNCERTAIN' : task.attempts >= 3 ? 'FAILED' : 'RETRY';
+    }
+    invWithLock_(function() {
+      if (Number(props.getProperty('MEA_RECEIPT_CURSOR')) !== task.cursor) return;
+      invSheet_('_MEA_RECEIPTS').getRange(task.row, 3, 1, 2).setValues([[status, new Date()]]);
+      SpreadsheetApp.flush();
+      if (status !== 'RETRY') props.setProperty('MEA_RECEIPT_CURSOR', String(task.cursor + 1));
+    });
+    if (status === 'RETRY') break;
+  }
+  return {processed:processed, nextRow:Number(props.getProperty('MEA_RECEIPT_CURSOR')) || null};
+}
+
+function inventoryMaintenanceStatus() {
+  var props = PropertiesService.getScriptProperties(), ledger = invBook_().getSheetByName('_MEA_RECEIPTS');
+  var cursor = Number(props.getProperty('MEA_RECEIPT_CURSOR')), journal = invSheet_(MEA_INV.journal);
+  var states = ledger && ledger.getLastRow() > 1 ? ledger.getRange(2, 3, ledger.getLastRow() - 1, 1).getValues() : [];
+  var receiptStatus = {enabled:cursor >= 2, journalRowsPending:cursor >= 2 ? Math.max(0, journal.getLastRow() - cursor + 1) : 0,
+    uncertain:states.filter(function(row) {return row[0] === 'UNCERTAIN';}).length,
+    failed:states.filter(function(row) {return row[0] === 'FAILED';}).length};
+  return {receipts:receiptStatus, lastReconciliation:JSON.parse(props.getProperty('MEA_LAST_RECONCILIATION') || 'null')};
+}
+
+// Editor-only. Reports 50 journal entries at a time. Repair recreates missing
+// rows by stable ID and leaves existing discrepancies for the maintainer.
+function reconcileInventoryRows(startRow, repair) {
+  return invWithLock_(function() {
+    var journal = invSheet_(MEA_INV.journal), start = Math.max(2, Math.floor(Number(startRow) || 2));
+    var limit = Math.min(50, journal.getLastRow() - start + 1);
+    var result = {startRow:start, nextRow:limit > 0 && start + limit <= journal.getLastRow() ? start + limit : null,
+      scanned:Math.max(0, limit), missing:[], conflicts:[], repaired:0};
+    var canonical = {};
+    invHistory_().forEach(function(record) {canonical[record.recordId] = record;});
+    var tables = {};
+    if (limit > 0) journal.getRange(start, 3, limit, 1).getValues().forEach(function(row) {
+      var event = JSON.parse(row[0]), special = event.type === 'SPECIAL_REQUEST';
+      var lines = event.type === 'RETURN' ? [{recordId:'RETURN-' + event.clientId, qty:event.qty}] : event.lines;
+      if (!lines || !['SPECIAL_REQUEST','RETURN','ORDER'].includes(event.type)) return;
+      var name = special ? 'Special Requests' : event.type === 'RETURN' ? 'Return' : event.caseType === 'BORROWING' ? 'Borrow' : 'Consume';
+      if (!tables[name]) {
+        var sheet = invBook_().getSheetByName(name), records = Object.create(null);
+        if (sheet && sheet.getLastRow() > 1) sheet.getRange(2, 1, sheet.getLastRow() - 1, 10).getValues().forEach(function(value) {records[value[9]] = value;});
+        tables[name] = records;
+      }
+      var missing = lines.filter(function(line) {
+        var actual = tables[name][line.recordId], expected = canonical[line.recordId];
+        if (!actual) {result.missing.push({sheet:name, recordId:line.recordId});return true;}
+        var status = expected && (special ? expected.requestStatus : expected.caseType === 'BORROWING' ? expected.resolved : null);
+        if (Number(actual[2]) !== Number(expected ? expected.qty : line.qty) || status != null && String(actual[8]).toUpperCase() !== String(status).toUpperCase()) {
+          result.conflicts.push({sheet:name, recordId:line.recordId});
+        }
+        return false;
+      });
+      if (!repair || !missing.length) return;
+      invProjectEvent_(event);
+      missing.forEach(function(line) {
+        var record = canonical[line.recordId];
+        if (special) {
+          var latest = invEvents_().filter(function(e) {return e.type === 'SPECIAL_REVIEW' && e.recordId === line.recordId;}).pop();
+          if (latest) invProjectEvent_(latest);
+        } else if (record) {
+          invProjectRecordChange_({recordId:line.recordId,type:'RECORD_EDIT'});
+        }
+      });
+      result.repaired += missing.length;
+    });
+    SpreadsheetApp.flush();
+    PropertiesService.getScriptProperties().setProperty('MEA_LAST_RECONCILIATION', JSON.stringify({
+      at:new Date().toISOString(), startRow:start, nextRow:result.nextRow, missing:result.missing.length,
+      conflicts:result.conflicts.length, repaired:result.repaired
+    }));
+    return result;
+  });
+}
 function invFindEvent_(clientId) {
   return invEvents_().find(function(e) { return e.clientId === clientId; });
 }
@@ -314,7 +455,9 @@ function invAppendEvent_(event) {
   var projectionStarted=Date.now();
   try { invProjectEvent_(event); } catch (_) {if(invRuntime_)invRuntime_.timings.projectionFailures=(invRuntime_.timings.projectionFailures || 0)+1;}
   if(invRuntime_)invRuntime_.timings.projectionMs=(invRuntime_.timings.projectionMs || 0)+Date.now()-projectionStarted;
-  if(invRuntime_)invRuntime_.receipts.push(event);else try {invReceipt_(event);}catch(_){}
+  if (Number(PropertiesService.getScriptProperties().getProperty('MEA_RECEIPT_CURSOR')) >= 2) {
+    if (event.type === 'SPECIAL_REVIEW' && event.status === 'VERIFIED') event.result.emailStatus = 'PENDING';
+  } else if(invRuntime_)invRuntime_.receipts.push(event);else try {invReceipt_(event);}catch(_){}
   return event.result;
 }
 function invValidateCheckout_(p) {
@@ -334,14 +477,21 @@ function invCheckout_(p) {
   return {results:p.groups.map(function(group) {
     try {
       var request=Object.assign({},group,{actor:p.actor,idNumber:p.actor.member.idNumber});
-      return Object.assign({clientId:group.clientId,ok:true},invSubmit_(request,group.requestOnly));
-    } catch(error) {return {clientId:group.clientId,ok:false,error:error.message,code:error.code || 'SERVER_ERROR',retryable:!error.code};}
+      var result = invSubmit_(request,group.requestOnly);
+      return Object.assign({
+        clientId:group.clientId, ok:true, outcome:group.requestOnly ? 'pending_review' : 'committed', nextAction:'none'
+      }, result);
+    } catch(error) {
+      return {clientId:group.clientId,ok:false,error:error.message,code:error.code || 'SERVER_ERROR',
+        retryable:!error.code, outcome:error.code ? 'rejected' : 'unknown', nextAction:error.code ? 'edit_items' : 'check_status'};
+    }
   })};
 }
 function invSubmit_(p, special) {
   if (p.caseType !== 'BORROWING' && p.caseType !== 'CONSUMING') throw invError_('Choose Borrow or Consume. Returns start from History.');
   var eventType = special ? 'SPECIAL_REQUEST' : 'ORDER';
   var replay = invReplay_(p, eventType); if (replay) return replay;
+  if (special && p.caseType !== 'BORROWING') throw invError_('Items that require SUS approval can only be borrowed.', 'SPECIAL_BORROW_ONLY');
   var actor = p.actor || invUnverified_(p.idNumber), owner = actor.member.idNumber, catalog = invCatalog_();
   if (!Array.isArray(p.items) || !p.items.length || p.items.length > 100) throw invError_('Choose between 1 and 100 item entries.');
   var seen = {};
@@ -364,7 +514,9 @@ function invSubmit_(p, special) {
   var member = actor.member;
   var event = {ownerKey: actor.ownerKey, verified: actor.verified, accountKind: actor.accountKind, guestCode: actor.guestCode || '', name: member.name, email: member.email, type: eventType, clientId: p.clientId, idNumber: owner, time: new Date().toISOString(), caseType: p.caseType,
     project: invText_(p.project).slice(0, 200), committee: invText_(p.committee).slice(0, 200), lines: lines,
-    request: invRequestFingerprint_(p, eventType), result: {requestOnly: !!special, status: special ? 'PENDING' : 'SUBMITTED', logged: lines.length, recordIds: lines.map(function(l) { return l.recordId; })}};
+    request: invRequestFingerprint_(p, eventType), result: {requestOnly: !!special, status: special ? 'PENDING' : 'SUBMITTED', logged: lines.length,
+      reference:lines.length === 1 ? lines[0].reference : undefined, references:lines.map(function(l) { return l.reference; }),
+      recordIds: lines.map(function(l) { return l.recordId; })}};
   return invAppendEvent_(event);
 }
 function invHistory_() {
@@ -627,21 +779,21 @@ function invEmailPlainText_(event, action, lines, intro) {
   return text + '\nCommittee: ' + event.committee + '\nDate: ' + invEmailDate_(event.time) + '\n\nIf anything looks wrong, contact the SUS team.\n— MEA Inventory';
 }
 
-function invSpecialAcceptanceReceipt_(review) {
+function invSpecialAcceptanceReceipt_(review, beforeSend) {
   var request = invEvents_().find(function(e) { return e.type === 'SPECIAL_REQUEST' && e.lines.some(function(l) { return l.recordId === review.recordId; }); });
   if (!request || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(request.email || '')) throw invError_('Requester email is unavailable.');
   var line = request.lines.find(function(l) { return l.recordId === review.recordId; });
   var receipt = Object.assign({}, request, {time:review.time, acceptance:true, verifier:review.name, note:review.note});
   var intro = 'Your special request has been accepted. Please follow the verifier’s notes below.';
-  GmailApp.sendEmail(request.email, 'MEA Inventory — Special request accepted · ' + line.reference,
-    invEmailPlainText_(receipt, 'Special request accepted', [line], intro), {
-      name:'MEA Inventory', htmlBody:invEmailBaseHtml_(receipt, 'Special request accepted', [line], intro), inlineImages:invEmailImages_()
-    });
+  var text = invEmailPlainText_(receipt, 'Special request accepted', [line], intro);
+  var options = {name:'MEA Inventory', htmlBody:invEmailBaseHtml_(receipt, 'Special request accepted', [line], intro), inlineImages:invEmailImages_()};
+  if (beforeSend) beforeSend();
+  GmailApp.sendEmail(request.email, 'MEA Inventory — Special request accepted · ' + line.reference, text, options);
   review.result.emailStatus = 'SENT';
 }
-function invReceipt_(event) {
+function invReceipt_(event, beforeSend) {
   if (event.type === 'SPECIAL_REQUEST') return;
-  if (event.type === 'SPECIAL_REVIEW') { if(event.status === 'VERIFIED')invSpecialAcceptanceReceipt_(event); return; }
+  if (event.type === 'SPECIAL_REVIEW') { if(event.status === 'VERIFIED')invSpecialAcceptanceReceipt_(event, beforeSend); return; }
   if (event.type.indexOf('RECORD_') === 0) return;
   var member = event.verified ? {name:event.name,email:event.email} : invRuntime_ && invRuntime_.actor && invRuntime_.actor.member.idNumber===event.idNumber ? invRuntime_.actor.member : invMemberById_(event.idNumber);
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(member.email)) return;
@@ -671,6 +823,7 @@ function invReceipt_(event) {
   var plainText = invEmailPlainText_(event, action, lines,
     action === 'Borrow' ? 'This email confirms your MEA Inventory borrow request.' :
     action === 'Return' ? 'This email confirms your MEA Inventory return.' : 'This email confirms your MEA Inventory consumption request.');
+  if (beforeSend) beforeSend();
   GmailApp.sendEmail(member.email, 'MEA Inventory Receipt — ' + action, plainText, {
     name: 'MEA Inventory', htmlBody: htmlBody, inlineImages: inlineImages
   });

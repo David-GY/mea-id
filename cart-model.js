@@ -53,6 +53,9 @@
   function requiresManualVerification(item) {
     return item?.requiresManualVerification === true || item?.inventorySection === 'Special Inventory';
   }
+  function actionsFor(item) {
+    return requiresManualVerification(item) ? ['BORROWING'] : actions;
+  }
   function availability(raw, manual = false) {
     const text = String(raw ?? '').trim();
     if (manual) return {text: /^\d+$/.test(text) ? text + ' recorded · verify with SUS' : 'Quantity requires verification', value: null};
@@ -62,5 +65,5 @@
     const shape = d => ({project: d?.project || '', committee: d?.committee || '', lines: Object.values(d?.cart || {}).map(l => [String(l.item?.id), l.action, Number(l.qty), String(l.reason || '')]).sort((x, y) => JSON.stringify(x).localeCompare(JSON.stringify(y)))});
     return JSON.stringify(shape(a)) === JSON.stringify(shape(b));
   }
-  return {sameDraft, actions, quantity, key, normalize, groups, checkoutResults, reconcile, outstanding, validateReturn, availability, requiresManualVerification};
+  return {sameDraft, actions, actionsFor, quantity, key, normalize, groups, checkoutResults, reconcile, outstanding, validateReturn, availability, requiresManualVerification};
 });

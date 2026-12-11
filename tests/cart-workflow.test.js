@@ -39,13 +39,14 @@ function fixture(script = source) {
   const trackerTabs={MAIN:roster,ACCESS:new Sheet([['ID Number','Name','Level']])};
   books.test = book; books.roster = {getSheetByName: name => trackerTabs[name]};
   const context = vm.createContext({console:{log:x=>stats.logs.push(x)}, Date, JSON, Number, Object, Array, String,
-    PropertiesService: {getScriptProperties: () => ({getProperty: key => properties[key]})},
+    PropertiesService: {getScriptProperties: () => ({getProperty: key => properties[key] ?? null,setProperty:(key,value)=>{properties[key]=value;}})},
     SpreadsheetApp: {openById: id => {stats.opens++;return books[id];}, flush: () => {}},
     Utilities: {getUuid: () => 'uuid-' + (++serial),formatDate: date => date.toISOString()},
     Session:{getScriptTimeZone:()=> 'Asia/Manila'},
     DriveApp:{getFileById:()=>{stats.images++;return {getBlob:()=> 'fixture-image'};}},
     LockService: {getScriptLock: () => ({waitLock: () => { assert.equal(held,false); stats.locks++;held = true; }, releaseLock: () => { held = false; }})},
     GmailApp: {sendEmail: (...args) => {assert.equal(held,false); stats.emails.push(args); mail++; }},
+    MailApp: {getRemainingDailyQuota: () => stats.mailQuota ?? 100},
     ContentService: {MimeType:{JSON:'json'}, createTextOutput: text => ({setMimeType: () => JSON.parse(text)})},
     UrlFetchApp: {fetch: (_, options) => { if(!options) {stats.images++;return {getBlob:()=> 'fixture-logo'};} stats.auth++;const token = options.headers.Authorization.slice(7), email = token === 'two' ? 'two@student.ateneo.edu' : 'one@student.ateneo.edu'; return {getResponseCode: () => token === 'invalid' ? 400 : 200, getContentText: () => JSON.stringify({id:token, email, email_confirmed_at: token !== 'unverified' ? '2026-10-16' : null, identities:[{provider:'google',identity_data:{email,email_verified:true,full_name:'Test Member'}}]})}; }}
   });
@@ -56,19 +57,45 @@ function fixture(script = source) {
   const order = (overrides={}) => ({clientId:'client-1000001',idNumber:'100001',caseType:'BORROWING',project:'SUS',committee:'Operations',items:[{id:item().id,title:item().title,location:item().location,qty:3}],...overrides});
   return {context,tabs,request,item,order,roster,trackerTabs,properties,stats,mail:()=>mail};
 }
+test('journal receipts survive a restart, stay pending at quota, and are delivered once', () => {
+  const f=fixture();
+  f.context.invEnsure_(f.context.invBook_(), '_MEA_RECEIPTS', ['Journal row','Event ID','Status','Updated at']);
+  f.properties.MEA_RECEIPT_CURSOR='2';
+  assert.equal(f.request('submitOrder',f.order()).ok,true);
+  assert.equal(f.mail(),0);
+  f.stats.mailQuota=0;assert.equal(f.context.runInventoryReceiptWorker().processed,0);
+  f.stats.mailQuota=100;assert.equal(f.context.runInventoryReceiptWorker().processed,1);
+  assert.equal(f.context.runInventoryReceiptWorker().processed,0);
+  assert.equal(f.mail(),1);
+});
+test('journal reconciliation reports and repairs a failed projection without making a second loan', () => {
+  const f=fixture();
+  f.tabs.Borrow.failWrites=true;
+  const checked=f.request('submitOrder',f.order());
+  assert.equal(checked.ok,true);
+  f.tabs.Borrow.failWrites=false;
+  assert.equal(f.context.reconcileInventoryRows(2,false).missing.length,1);
+  assert.equal(f.context.reconcileInventoryRows(2,true).repaired,1);
+  assert.equal(f.context.reconcileInventoryRows(2,true).repaired,0);
+  assert.equal(f.tabs._MEA_EVENTS.rows.length,2);
+  assert.equal(f.tabs.Borrow.rows.filter(row=>row[9]===checked.recordIds[0]).length,1);
+});
 test('one mixed checkout shares identity and reads, preserves separate records and sends receipts outside locks', () => {
   const f=fixture();f.tabs['Special Inventory'].rows.push(['','Radio','6','Cabinet','FIN','','ITEM-special']);
   const regular=f.item().id;
   const groups=['BORROWING','CONSUMING'].flatMap(caseType=>[false,true].map(requestOnly=>({clientId:'checkout-'+caseType+'-'+requestOnly,caseType,requestOnly,project:'SUS',committee:'Ops',items:[{id:requestOnly?'ITEM-special':regular,qty:1}]})));
   const before={opens:f.stats.opens,auth:f.stats.auth,catalog:f.stats.reads.Inventory || 0,events:f.stats.reads._MEA_EVENTS || 0,locks:f.stats.locks,images:f.stats.images};
   const result=f.request('checkout',{idToken:'one',idNumber:'forged',groups});
-  assert.equal(result.ok,true);assert.equal(result.results.length,4);assert.ok(result.results.every(r=>r.ok));
+  assert.equal(result.ok,true);assert.equal(result.results.length,4);
+  assert.equal(result.results[3].code,'SPECIAL_BORROW_ONLY');
+  assert.equal(result.results[3].retryable,false);
+  assert.ok(result.results.slice(0,3).every(r=>r.ok));
   assert.equal(f.stats.auth-before.auth,1);assert.equal(f.stats.opens-before.opens,2);assert.equal(f.stats.reads.Inventory-before.catalog,1);
   assert.equal((f.stats.reads._MEA_EVENTS || 0)-before.events,0); // empty journal requires no data-range read
   assert.equal(f.stats.locks-before.locks,2);assert.equal(f.stats.images-before.images,2);assert.equal(f.mail(),2);
-  assert.equal(f.tabs._MEA_EVENTS.rows.length,5);assert.equal(f.tabs['Special Requests'].rows.length,3);
+  assert.equal(f.tabs._MEA_EVENTS.rows.length,4);assert.equal(f.tabs['Special Requests'].rows.length,2);
   assert.ok(result.timings.totalMs>=0);assert.ok(result.timings.authMs>=0);assert.ok(f.stats.logs.every(s=>!s.includes('student.ateneo.edu')));
-  assert.equal(f.request('checkout',{idToken:'one',groups}).results.filter(r=>r.ok).length,4);assert.equal(f.mail(),2);assert.equal(f.tabs._MEA_EVENTS.rows.length,5);
+  assert.equal(f.request('checkout',{idToken:'one',groups}).results.filter(r=>r.ok).length,3);assert.equal(f.mail(),2);assert.equal(f.tabs._MEA_EVENTS.rows.length,4);
 });
 
 test('batch checkout reports partial failure and rejects changed retry data and duplicate groups', () => {
@@ -426,7 +453,11 @@ test('verified special loans use normal partial returns and resolve only after f
 test('declined and verified consuming special requests resolve without allowing returns',()=>{
  for(const [status,action] of [['DECLINED','BORROWING'],['VERIFIED','CONSUMING']]) {
   const f=fixture();f.tabs['Special Inventory'].rows.push(['','Radio','6','Cabinet','FIN','','ITEM-close']);
-  const loan=f.request('submitSpecialRequest',f.order({caseType:action,items:[{id:'ITEM-close',qty:1}]}));
+  const loan=f.request('submitSpecialRequest',f.order({items:[{id:'ITEM-close',qty:1}]}));
+  if(action==='CONSUMING') {
+    const row=f.tabs._MEA_EVENTS.rows[1], event=JSON.parse(row[2]);
+    row[2]=JSON.stringify({...event,caseType:'CONSUMING'});
+  }
   f.trackerTabs.ACCESS.rows.push(['100001','One','Admin']);
   assert.equal(f.request('specialRequestReview',{idToken:'one',recordId:loan.recordIds[0],expectedRevision:0,status,clientId:'close-special'}).ok,true);
   const r=f.request('history',{idNumber:'100001'}).records[0];assert.equal(r.resolved,true);assert.equal(r.canReturn,false);

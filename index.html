@@ -18,7 +18,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:ital,wght@0,400;0,500;0,600;0,700;0,800;1,600&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="inventory.css?v=35">
 <link rel="stylesheet" href="dashboard.css?v=1">
-<link rel="stylesheet" href="appearance.css?v=38">
+<link rel="stylesheet" href="appearance.css?v=43">
 <link rel="stylesheet" href="signin-loading.css?v=40">
 <script src="appearance.js"></script>
 </head>
@@ -51,13 +51,23 @@
         <div class="login-logo">
           <img src="brand/mea-logo-lightgray.png" alt="MEA">
         </div>
-        <div class="id-input-label" style="margin-top:56px;">INPUT ID NUMBER</div>
+        <label class="id-input-label" for="login-id-input" style="margin-top:56px;">MEMBER ID NUMBER</label>
         <div class="id-input-row" style="max-width:320px;width:100%;">
           <input type="text" inputmode="numeric" id="login-id-input" placeholder="e.g. 212345" maxlength="6"
             style="text-align:center;flex:1 1 100%;" autocomplete="off" spellcheck="false" />
         </div>
-        <button class="btn-primary login-enter-btn" id="login-enter-btn">ENTER</button><button type="button" class="btn-secondary" id="google-login">Continue with school Google account</button><p class="case-hint" id="google-login-status">Sign in with your student.ateneo.edu Google account. Students outside the MEA roster enter as guests; we record their name and school email for inventory accountability. ID-only entry remains available.</p>
-        <div class="login-error" id="login-error"></div>
+        <button type="button" class="btn-primary login-enter-btn" id="login-enter-btn">Continue with member ID</button>
+        <button type="button" class="btn-secondary" id="google-login">Continue with school Google account</button>
+        <p class="case-hint" id="google-login-status" role="status">Sign in with your student.ateneo.edu Google account. Students outside the MEA roster enter as guests; we record their name and school email for inventory accountability. ID-only entry remains available.</p>
+        <div class="login-error" id="login-error" role="alert"></div>
+        <details class="entry-help" id="login-help">
+          <summary>Help &amp; how to sign in</summary>
+          <div class="entry-help-body">
+            <p><strong>Sign in:</strong> Enter your 6-digit MEA ID and choose <em>Continue with member ID</em>, or use your <code>@student.ateneo.edu</code> Google account.</p>
+            <p><strong>Browse supplies:</strong> Pick an item, choose borrow or consume, set quantity, and submit your cart. Items marked for SUS approval require staff verification.</p>
+            <p><strong>My requests &amp; returns:</strong> Track submitted requests and record item returns from Home.</p>
+          </div>
+        </details>
       </div>
     </section>
 
@@ -76,36 +86,57 @@
         <div class="home-nav-card" id="home-nav-inventory" role="button" tabindex="0">
           <div class="home-nav-icon"><img class="svg-icon" src="icons/ui/archive-box.svg" alt=""></div>
           <div class="home-nav-text">
-            <div class="home-nav-title">SUSCART</div>
-            <div class="home-nav-sub">Browse items &amp; request supplies</div>
+            <div class="home-nav-title">Browse supplies</div>
+            <div class="home-nav-sub">Check quantities, borrow or consume supplies</div>
           </div>
           <div class="home-nav-chevron" aria-hidden="true">›</div>
         </div>
         <div class="home-nav-card" id="home-nav-history" role="button" tabindex="0">
           <div class="home-nav-icon"><img class="svg-icon" src="icons/ui/book-open.svg" alt=""></div>
           <div class="home-nav-text">
-            <div class="home-nav-title">History</div>
-            <div class="home-nav-sub">Your borrow &amp; consume requests</div>
+            <div class="home-nav-title">My requests &amp; returns</div>
+            <div class="home-nav-sub">Track borrow &amp; consume requests and return items</div>
           </div>
           <div class="home-nav-chevron" aria-hidden="true">›</div>
         </div>
-        <div class="home-nav-card" id="home-nav-idtracker" role="button" tabindex="0">
-          <div class="home-nav-icon"><img class="svg-icon" src="icons/ui/id-badge.svg" alt=""></div>
-          <div class="home-nav-text">
-            <div class="home-nav-title">ID Tracker</div>
-            <div class="home-nav-sub" id="idtracker-sub">Scan &amp; verify a MEA ID</div>
+        <details class="home-help" id="home-help">
+          <summary class="home-nav-card home-help-summary" id="home-nav-help">
+            <div class="home-nav-icon"><img class="svg-icon" src="icons/ui/contact.svg" alt=""></div>
+            <div class="home-nav-text">
+              <div class="home-nav-title">Help</div>
+              <div class="home-nav-sub">How to borrow, consume, and return supplies</div>
+            </div>
+            <div class="home-nav-chevron" aria-hidden="true">›</div>
+          </summary>
+          <div class="home-help-body">
+            <p><strong>1. Browse supplies:</strong> Search by name or category. Each item shows available quantity, whether you can borrow or consume it, and whether SUS approval is required.</p>
+            <p><strong>2. Submit your cart:</strong> Add one or more items, review quantities, and submit. Special Inventory items require a reason and SUS verification.</p>
+            <p><strong>3. Return items:</strong> Open <em>My requests &amp; returns</em> to check active borrows and return full or partial quantities.</p>
           </div>
-          <div class="home-nav-chevron" aria-hidden="true">›</div>
-        </div>
-        <div class="home-nav-card" id="home-nav-dashboard" role="button" tabindex="0">
-          <div class="home-nav-icon"><img class="svg-icon" src="icons/ui/chart-bar.svg" alt=""></div>
-          <div class="home-nav-text">
-            <div class="home-nav-title">SUS Dashboard</div>
-            <div class="home-nav-sub" id="dashboard-sub">Analytics &amp; reports</div>
-          </div>
-          <div class="home-nav-chevron" aria-hidden="true">›</div>
-        </div>
+        </details>
       </div>
+
+      <section class="home-staff-section" id="home-staff-tools" aria-labelledby="home-staff-tools-heading" hidden>
+        <div class="home-section-heading" id="home-staff-tools-heading">Staff tools</div>
+        <div class="home-nav-list">
+          <div class="home-nav-card" id="home-nav-idtracker" role="button" tabindex="0">
+            <div class="home-nav-icon"><img class="svg-icon" src="icons/ui/id-badge.svg" alt=""></div>
+            <div class="home-nav-text">
+              <div class="home-nav-title">ID Tracker</div>
+              <div class="home-nav-sub" id="idtracker-sub">Scan &amp; verify a MEA ID</div>
+            </div>
+            <div class="home-nav-chevron" aria-hidden="true">›</div>
+          </div>
+          <div class="home-nav-card" id="home-nav-dashboard" role="button" tabindex="0">
+            <div class="home-nav-icon"><img class="svg-icon" src="icons/ui/chart-bar.svg" alt=""></div>
+            <div class="home-nav-text">
+              <div class="home-nav-title">SUS Dashboard</div>
+              <div class="home-nav-sub" id="dashboard-sub">Analytics &amp; reports</div>
+            </div>
+            <div class="home-nav-chevron" aria-hidden="true">›</div>
+          </div>
+        </div>
+      </section>
     </section>
 
     <!-- ===================== View: Settings ===================== -->
@@ -149,6 +180,10 @@
       </details>
       <button class="btn-secondary" id="settings-save-btn" style="margin-top:14px;">Save</button>
       <div class="setup-status" id="settingsStatus"></div>
+      <div id="maintenance-controls" hidden>
+        <button type="button" class="btn-secondary" id="maintenance-status-btn">Check inventory maintenance</button>
+        <p id="maintenance-status" role="status"></p>
+      </div>
 
       <div class="home-nav-list home-nav-list-single" style="margin-top:22px;">
         <button type="button" class="btn-secondary" id="google-connect">Connect school account</button><p id="google-account-status" role="status"></p><div class="home-nav-card" id="settings-install-btn" role="button" tabindex="0">
@@ -194,7 +229,7 @@
       </div>
 
       <div class="history-head">
-        <div class="history-title">History</div><button type="button" class="btn-secondary" id="history-deleted-toggle" aria-pressed="false" aria-label="Deleted records" title="Deleted records"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M9 6V4h6v2M5 6l1 14h12l1-14M10 10v6M14 10v6"/></svg></button>
+        <h2 class="history-title">My requests &amp; returns</h2><button type="button" class="btn-secondary" id="history-deleted-toggle" aria-pressed="false" aria-label="Deleted records" title="Deleted records"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M9 6V4h6v2M5 6l1 14h12l1-14M10 10v6M14 10v6"/></svg></button>
         <button type="button" class="btn-secondary" id="history-refresh" aria-label="Refresh history" title="Refresh history"><svg aria-hidden="true"
   xmlns="http://www.w3.org/2000/svg"
   width="20"
@@ -216,6 +251,7 @@
       </div>
 
 
+      <section id="history-checkout-result" aria-label="Latest checkout" hidden></section>
       <div class="history-section-label">Special requests</div>
       <div class="history-list" id="history-special-list"></div>
       <div class="history-section-label">Pending</div>
@@ -337,7 +373,9 @@
     <!-- ===================== View: Cart ===================== -->
     <section class="view" id="view-cart">
       <h2 class="state-title" style="text-align:left;font-size:19px;">Your Cart</h2>
-      <p id="cart-save-status" role="status"></p><div class="item-list" id="cart-list"></div><div id="cart-feedback" role="status"></div>
+      <p id="cart-save-status" role="status"></p>
+      <section id="checkout-result-panel" aria-label="Latest checkout" hidden></section>
+      <div class="item-list" id="cart-list"></div><div id="cart-feedback" role="status"></div>
       <button class="btn-primary" id="cart-checkout-btn" onclick="showView('checkout')" disabled>CHECKOUT</button>
     </section>
 
@@ -346,7 +384,7 @@
       <span class="field-label">ID Number</span>
       <div class="field-static" id="checkout-id-display">Not scanned yet</div>
 
-      <p class="case-hint">Actions are chosen per item. Return borrowed items from History.</p>
+      <p class="case-hint">Actions are chosen per item. Find borrowed items under My requests &amp; returns.</p>
 
       <label class="field-label" for="project-select">Project / Department</label>
       <select id="project-select"></select>
@@ -360,7 +398,7 @@
         <tbody id="checkout-summary-body"></tbody>
       </table>
 
-      <button class="btn-primary" id="submit-order-btn">SUBMIT ORDER</button>
+      <button class="btn-primary" id="submit-order-btn">Submit request</button>
       <button class="btn-secondary" onclick="showView('cart')">Back to Cart</button>
     </section>
 
@@ -435,13 +473,13 @@
 <script src="dashboard-rules.js?v=1"></script>
 <script src="dashboard-model.js?v=1"></script>
 <script src="app-config.js?v=15"></script>
-<script src="cart-model.js?v=38"></script>
+<script src="cart-model.js?v=44"></script>
 <link rel="stylesheet" href="empty-catalog-game.css">
 <script src="empty-catalog-game.js"></script>
-<script src="inventory.js?v=40"></script>
+<script src="inventory.js?v=44"></script>
 <script src="school-auth.js?v=40"></script>
 <script src="signin-loading.js?v=40"></script>
-<script src="workflow.js?v=40"></script>
+<script src="workflow.js?v=44"></script>
 <script src="dashboard.js?v=35"></script>
 <dialog id="workflow-dialog" aria-labelledby="workflow-title"><div class="workflow-sheet"><button type="button" class="sheet-close" aria-label="Close dialog">×</button><div id="workflow-body"></div></div></dialog>
 <button type="button" id="cart-shortcut" class="btn-primary" hidden>View cart</button>

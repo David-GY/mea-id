@@ -1,5 +1,13 @@
 # SUSCart current deployment
 
+## Member and tracker reliability release
+
+1. Use copies of both workbooks to check the script versions and run the fixture suite. In the tracker copy, check a manual move, an application rejection, a lost acknowledgement, and two successive intentional moves of the same ID.
+2. Stage the scripts before the Pages frontend. The tracker retains the old `tracker` route. The updated scanner uses `moveTracker` and requires a matching acknowledgement before clearing its queue.
+3. The inventory keeps synchronous receipt delivery until an editor runs `setupInventoryReceiptWorker()`. The worker starts at the current journal end. Existing journal entries are outside its delivery range. Check the time-based trigger and the `_MEA_RECEIPTS` ledger in the copied workbook. Review entries marked `UNCERTAIN` before resending.
+4. From the inventory editor, run `reconcileInventoryRows()` for the first report. A wrapper can pass the reported `nextRow` to inspect the next page. Pass `true` as the second argument to recreate missing projected records after reviewing the report. Review reported conflicts against the journal and workbook history before changing existing rows.
+5. If rolling back the frontend, keep the tracker script that understands both request formats while any newer clients remain installed. Retain the journals, receipt ledger, and script properties. If rolling back the receipt worker, inspect pending and uncertain deliveries first and record which journal entries require operator follow-up.
+
 The app remains static on GitHub Pages, with transactions and drafts in the existing inventory Sheets journal. The ID Tracker workbook is read-only for inventory permissions.
 
 ## School authentication

@@ -57,7 +57,7 @@ test('special item metadata survives loading and item details explain separate r
  const c=client();connect(c);
  c.context.fetch=async()=>({text:async()=>JSON.stringify({ok:true,items:[{id:'s',title:'Radio',qty:'6',inventorySection:'Special Inventory',requiresManualVerification:true}]})});
  await c.context.loadInventory();assert.equal(c.run('state.inventory[0].requiresManualVerification'),true);
- assert.match(c.element('catalog-container').innerHTML,/Manual verification required/);
+ assert.match(c.element('catalog-container').innerHTML,/SUS approval required/);
  c.context.openItemSheet('s');assert.match(c.element('workflow-body').innerHTML,/Add special request/);assert.match(c.element('workflow-body').innerHTML,/Reason for borrowing/);
 });
 
@@ -96,7 +96,7 @@ test('mixed ordinary and special checkout uses one endpoint and preserves failed
  const calls=[];c.context.fetch=async(url,options)=>{const body=JSON.parse(options.body);calls.push({url,body});return {json:async()=>({ok:true,results:body.groups.map(group=>({clientId:group.clientId,ok:!group.requestOnly,error:group.requestOnly?'Needs setup':undefined,retryable:false}))})};};
  await c.context.submitOrder();assert.equal(calls.length,1);assert.match(calls[0].url,/checkout/);
  assert.equal(calls[0].body.groups.length,2);assert.equal(calls[0].body.groups[1].items[0].id,'s');assert.equal(c.run('Object.values(state.cart).length'),1);
- assert.match(c.element('cart-feedback').textContent,/Special request.*Failed/);
+ assert.match(c.element('checkout-result-panel').innerHTML,/Request rejected[\s\S]*Radio/);
 });
 
 test('restoring an older cloud or device cart retains fresh special inventory classification',async()=>{
@@ -258,7 +258,7 @@ test('mixed action checkout preserves rejected group and clears only submitted g
  c.context.google={script:{run:{withSuccessHandler(ok){return {withFailureHandler(fail){return {checkout(p){ok({ok:true,results:p.groups.map(group=>({clientId:group.clientId,ok:group.caseType!=='CONSUMING',error:'Rejected',retryable:false}))}); }};}};}}}};
  await c.context.submitOrder();
  assert.equal(c.run('Object.keys(state.cart).length'),1); assert.equal(c.run('Object.values(state.cart)[0].action'),'CONSUMING');
- assert.match(c.element('cart-feedback').textContent,/Borrow: Submitted.*Consume: Failed/);
+ assert.match(c.element('checkout-result-panel').innerHTML,/Borrow recorded[\s\S]*Request rejected/);
 });
 test('offline submission keeps fixed retry ID and refuses to clear draft if queue cannot persist',async()=>{
  const c=client();c.context.navigator.onLine=false;c.data.set('mea_inventory_url','https://example.test');
@@ -268,7 +268,7 @@ test('offline submission keeps fixed retry ID and refuses to clear draft if queu
  const d=client();d.context.navigator.onLine=false;d.data.set('mea_inventory_url','https://example.test');
  d.run("state.lastId={idNumber:'100001'}; meaSwitchAccount();state.cart[MeaCart.key('a','BORROWING')]={item:{id:'a',title:'A'},qty:1,action:'BORROWING'};");
  const set=d.context.localStorage.setItem;d.context.localStorage.setItem=(k,v)=>{if(k==='mea_pending_orders')throw new Error('Quota');set(k,v);};
- await d.context.submitOrder();assert.equal(d.run('Object.keys(state.cart).length'),1);assert.match(d.element('cart-feedback').textContent,/Failed/);
+ await d.context.submitOrder();assert.equal(d.run('Object.keys(state.cart).length'),1);assert.match(d.element('cart-feedback').textContent,/Couldn’t save|storage|Confirmation needed/);
 });
 test('cloud conflict never overwrites local draft without a choice',async()=>{
  const c=client();let choose;c.context.meaSignInLoading={status:(_,label,action)=>{if(label==='Choose cart')choose=action;}};c.run("state.lastId={idNumber:'100001'}; meaSwitchAccount();verifiedMember={uid:'one'};schoolAuth={currentUser:{getIdToken:async()=> 'token'}};state.cart[MeaCart.key('a','BORROWING')]={item:{id:'a'},qty:2,action:'BORROWING'};draftDirty=true;");
@@ -326,7 +326,7 @@ test('guest cannot silently fall back to ID-only submissions and history',async(
 test('project history works for ID-only members and shows owned return actions',async()=>{
  const c=client();c.data.set('mea_inventory_url','https://example.test');c.run("state.lastId={idNumber:'100001'};meaSwitchAccount();state.historyTab='project'");c.element('history-project-select').value='SUS';
  c.context.fetch=async()=>({json:async()=>({ok:true,projects:['SUS','Old Dept'],records:[{recordId:'loan',item:'A',idNum:'100001',project:' sus  ',caseType:'BORROWING',qty:3,borrowedQty:3,returnedQty:1,returnable:true,canReturn:true,resolved:false}]})});
- await c.context.renderHistory();assert.match(c.element('history-pending-list').innerHTML,/>Return<\/button>/);assert.match(c.element('history-project-select').innerHTML,/Old Dept/);
+ await c.context.renderHistory();assert.match(c.element('history-pending-list').innerHTML,/>Return items<\/button>/);assert.match(c.element('history-project-select').innerHTML,/Old Dept/);
  c.context.openReturnSheet('loan');assert.equal(c.element('workflow-dialog').open,true);
 });
 test('authorization errors clear stale records and do not masquerade as offline history',async()=>{

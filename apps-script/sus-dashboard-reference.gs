@@ -108,7 +108,7 @@ function route_(e, body) {
         requireLevel_(p, ['ADMIN']);
         return batchMove_(p);
       case 'tracker':
-        requireLevel_(p, ['ADMIN', 'TRACKER']);
+      case 'moveTracker':
         return legacyTracker_(p);
       default:
         return respond_({
@@ -845,11 +845,11 @@ function appendActivity_(p, member, previousState, nextState, result, details) {
   }
   var timestamp = new Date();
   var event = {
-    eventId: eventId_(),
+    eventId: p.moveEventId || eventId_(),
     serverTimestamp: timestamp.toISOString(),
     actorId: normalizeId_(p.actorId),
     actorName: normalizeId_(p.actorName),
-    actionType: 'BATCH_MOVE',
+    actionType: p.moveEventId ? 'TRACKER_MOVE' : 'BATCH_MOVE',
     targetId: member.idNumber,
     targetName: member.fullName || '',
     project: normalizeId_(p.project),
@@ -918,31 +918,90 @@ function legacyMoveOne_(p, id, destination) {
   };
 }
 
+function pendingTrackerMoves_() {
+  var ledger = idempotencySheet_();
+  if (ledger.getLastRow() < 2) return [];
+  return ledger.getRange(2, 1, ledger.getLastRow() - 1, 6).getValues().flatMap(function(row, index) {
+    if (String(row[0]).indexOf('tracker:') !== 0) return [];
+    return [{row:index + 2, key:row[0], hash:row[3], value:JSON.parse(row[5])}];
+  });
+}
+
+function finishTrackerMove_(entry) {
+  var intent = entry.value, p = intent.params, member = intent.member;
+  var destination = intent.destination, id = member.idNumber;
+  var target = sheet_(destination);
+  var stateSheets = [SUS_DASHBOARD.INVENTORY, SUS_DASHBOARD.WITH_PROJECT, SUS_DASHBOARD.DEPLOYED];
+  stateSheets.forEach(function(name) {
+    removeIdRows_(sheet_(name, false), id, preferredColumn_(name, p));
+  });
+  var row = appendStateRow_(target, id, member, p.project, preferredColumn_(destination, p));
+  var event = null;
+  if (sheet_(SUS_DASHBOARD.ACTIVITY, false)) {
+    event = activityEvents_().find(function(e) { return e.eventId === p.moveEventId; });
+    if (!event) event = appendActivity_(p, member, intent.previousState, stateName_(destination), 'SUCCESS', 'Tracker move');
+  }
+  var result = {
+    ok:true, accepted:true, atomic:true, batchId:p.batchId, moveId:p.batchId,
+    status:'accepted', destination:destination,
+    results:[{idNumber:id, ok:true, row:row, previousState:intent.previousState.split(',')[0], newState:stateName_(destination), event:event}],
+    events:event ? [event] : [], revision:incrementRevision_()
+  };
+  SpreadsheetApp.flush();
+  idempotencySheet_().getRange(entry.row, 6).setValue(JSON.stringify(result));
+  SpreadsheetApp.flush();
+  return result;
+}
+
+function recoverTrackerMoves_(entries, ids) {
+  entries.forEach(function(entry) {
+    if (entry.value.params && ids.indexOf(entry.value.member.idNumber) >= 0) entry.value = finishTrackerMove_(entry);
+  });
+}
+
 function legacyTracker_(p) {
   var id = normalizeId_(p.data);
-  var destination = canonicalStateTab_(p.sheet);
-  if (!id) throw new Error('No ID supplied');
-  if ([SUS_DASHBOARD.INVENTORY, SUS_DASHBOARD.WITH_PROJECT, SUS_DASHBOARD.DEPLOYED].indexOf(destination) === -1) {
-    throw new Error('Unknown tracker destination');
+  var destination = canonicalStateTab_(p.sheet || p.destination);
+  var supplied = normalizeId_(p.moveId || p.clientId);
+  var moveId = supplied || Utilities.getUuid();
+  function failure(status, error) {
+    return respond_({ok:false, moveId:moveId, status:status, destination:destination, error:error});
+  }
+  try {
+    requireLevel_(p, ['ADMIN', 'TRACKER']);
+    if (!id) throw new Error('No ID supplied');
+    if ([SUS_DASHBOARD.INVENTORY, SUS_DASHBOARD.WITH_PROJECT, SUS_DASHBOARD.DEPLOYED].indexOf(destination) < 0) throw new Error('Unknown tracker destination');
+    if (supplied && !/^[A-Za-z0-9_-]{1,120}$/.test(supplied)) throw new Error('Invalid move identifier');
+  } catch (err) {
+    return failure('rejected', String(err.message || err));
   }
 
-  var lock = LockService.getScriptLock();
-  lock.waitLock(30000);
+  var lock = LockService.getScriptLock(), locked = false;
   try {
-    var batchId = normalizeId_(p.clientId) || Utilities.getUuid();
-    p.batchId = batchId;
-    var result = legacyMoveOne_(p, id, destination);
-    return respond_({
-      ok: true,
-      accepted: true,
-      atomic: true,
-      batchId: batchId,
-      results: [result],
-      events: result.event ? [result.event] : [],
-      revision: incrementRevision_()
-    });
+    lock.waitLock(30000);
+    locked = true;
+    var key = 'tracker:' + moveId;
+    var params = {batchId:moveId, actorId:normalizeId_(p.actorId), actorName:normalizeId_(p.actorName),
+      project:normalizeId_(p.project), deviceId:normalizeId_(p.deviceId), col:normalizeId_(p.col),
+      colInv:normalizeId_(p.colInv), colProj:normalizeId_(p.colProj), colDep:normalizeId_(p.colDep)};
+    var hash = JSON.stringify([params.actorId, destination, id, params.project, params.col, params.colInv, params.colProj, params.colDep]);
+    var entries = pendingTrackerMoves_();
+    var prior = entries.find(function(entry) { return entry.key === key; });
+    if (prior && prior.hash !== hash) return failure('conflict', 'Move identifier was reused with a different request');
+    if (prior && !prior.value.params) return respond_(Object.assign({}, prior.value, {status:'replayed'}));
+    if (prior) return respond_(Object.assign({}, finishTrackerMove_(prior), {status:'replayed'}));
+
+    recoverTrackerMoves_(entries, [id]);
+    sheet_(destination);
+    params.moveEventId = eventId_();
+    var intent = {params:params, member:memberFromMain_(id), destination:destination, previousState:stateOccurrences_(id).join(',') || 'MISSING'};
+    rememberIdempotentResponse_(key, params, hash, intent);
+    SpreadsheetApp.flush();
+    return respond_(finishTrackerMove_({row:idempotencySheet_().getLastRow(), value:intent}));
+  } catch (err) {
+    return failure('temporary_failure', 'Move could not be confirmed. Retry with the same identifier.');
   } finally {
-    lock.releaseLock();
+    if (locked) lock.releaseLock();
   }
 }
 
@@ -974,6 +1033,7 @@ function batchMove_(p) {
   try {
     var prior = priorIdempotentResponse_(key, hash);
     if (prior) return respond_(prior);
+    recoverTrackerMoves_(pendingTrackerMoves_(), ids);
 
     // Preflight every dependency before changing any state row. In
     // particular, a missing ACTIVITY_LOG must not cause a partial move.
@@ -1122,6 +1182,7 @@ function bulkMove() {
   var lock = LockService.getScriptLock();
   lock.waitLock(30000);
   try {
+    recoverTrackerMoves_(pendingTrackerMoves_(), ids);
     var p = { actorId: 'SCRIPT', actorName: 'Bulk Move', project: '', col: 'A' };
     var moved = 0;
     ids.forEach(function (id) {

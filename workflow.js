@@ -43,7 +43,10 @@ function draftSnapshot() {
   return {cart: state.cart, project: document.getElementById('project-select').value, committee: document.getElementById('committee-input').value};
 }
 function saveStatus(text) { document.getElementById('cart-save-status').textContent = text; }
-function invalidateAction(action) { Object.values(state.cart).filter(l => !action || l.action === action).forEach(l => delete l.clientId); }
+function invalidateAction(action) {
+  const locked = new Set(pendingCheckoutRows().map(row => row.request.clientId));
+  Object.values(state.cart).filter(line => (!action || line.action === action) && !locked.has(line.clientId)).forEach(line => delete line.clientId);
+}
 function saveCart() {
   if (!draftOwner) return;
   draftDirty = true; draftEditRevision++;
@@ -51,6 +54,7 @@ function saveCart() {
   saveStatus(saved ? (verifiedMember ? 'Saved on this device · waiting to sync' : 'Saved on this device · connect your school account to sync across devices') : 'Not saved · device storage unavailable');
   clearTimeout(draftTimer);
   if (verifiedMember && !cloudConflict && !submitBusy) draftTimer = setTimeout(syncCloudDraft, 700);
+  return saved;
 }
 window.meaRestoreFields = function() {
   if (!draftOwner) return;
@@ -81,6 +85,7 @@ window.meaSwitchAccount = function() {
   undoRemoval = null;
   const saved = draftOwner ? readLocal(draftKey(), {}) : {};
   state.cart = MeaCart.normalize(saved.cart);
+  removeRecordedCartLines(checkoutReceipt());
   if (inventoryRead?.cache && inventoryRead.source === readSource()) state.cart = MeaCart.reconcile(state.cart, state.inventory);
   draftDirty = !!saved.dirty;
   document.getElementById('project-select').selectedIndex = 0;
@@ -100,11 +105,17 @@ window.meaSwitchAccount = function() {
   renderAccountControls();
   updateHomeCardStates();
   if (document.getElementById('workflow-dialog').open) closeWorkflow();
+  renderCheckoutResult();
   scheduleHistoryPrefetch();
 };
 function renderAccountControls() {
   const account = state.lastId;
   const verified = !!account?.verified;
+  const maintenance = document.getElementById('maintenance-controls');
+  if (maintenance) {
+    maintenance.hidden = !verified || String(account.level).toUpperCase() !== 'ADMIN';
+    if (maintenance.hidden) document.getElementById('maintenance-status').textContent = '';
+  }
   document.querySelectorAll('#logout-link, .sidebar-logout-link').forEach(link => { link.hidden = verified; });
   document.querySelectorAll('.account-menu').forEach(menu => {
     menu.hidden = !verified;
@@ -172,18 +183,24 @@ function openItemSheet(itemId, selectedAction) {
   const item = state.inventory.find(i => i.id === itemId);
   if (!item) return showToast('This item is no longer in the catalog.', true);
   if (submitBusy) return showToast('Wait for this submission to finish.', true);
+  if (pendingCheckoutRows().some(row => row.request.items.some(entry => entry.id === itemId))) {
+    showView('cart'); return showToast('Check the previous submission before changing this item.', true);
+  }
   activeItemId = itemId;
+  const actions = MeaCart.actionsFor(item);
+  const needsApproval = MeaCart.requiresManualVerification(item);
   const lines = Object.values(state.cart).filter(l => l.item.id === itemId);
   let action = selectedAction || (lines.length === 1 ? lines[0].action : '');
+  if (needsApproval) action = 'BORROWING';
   const line = action ? state.cart[MeaCart.key(itemId, action)] : null;
   const needsMasterfile = MeaCart.requiresManualVerification(item) && /^mea\s+ids?$/i.test(item.title.trim());
   openWorkflow(`<h2 id="workflow-title">${esc(item.title)}</h2>
-    <p class="sheet-availability">${esc(MeaCart.availability(item.qtyDisplay ?? item.qtyAvailable, MeaCart.requiresManualVerification(item)).text)}</p>
+    <p class="sheet-availability">Quantity: ${esc(MeaCart.availability(item.qtyDisplay ?? item.qtyAvailable, MeaCart.requiresManualVerification(item)).text)}</p>
     <dl class="sheet-facts">${item.itemCode ? `<div><dt>Item code</dt><dd>${esc(item.itemCode)}</dd></div>` : ''}<div><dt>Location</dt><dd>${esc(item.location || 'Location unassigned')}</dd></div></dl>
-    ${MeaCart.requiresManualVerification(item) ? '<p class="manual-verification">Special Inventory · Manual verification required</p>' : ''}
+    ${needsApproval ? '<p class="manual-verification">SUS approval required</p>' : ''}
     ${item.notes ? `<div class="sheet-notes">${esc(item.notes)}</div>` : ''}
     ${MeaCart.requiresManualVerification(item) ? `<label for="special-reason">Reason for borrowing</label>${needsMasterfile ? '<p id="special-masterfile-help" class="sheet-notes">Include a link to your project/initiative masterfile and grant the SUS team access to open it.</p>' : ''}<textarea id="special-reason" maxlength="500" rows="3" ${needsMasterfile ? 'aria-describedby="special-masterfile-help"' : ''} placeholder="${needsMasterfile ? 'What will you use the MEA IDs for? Paste your masterfile link here.' : 'What will you use this item for?'}"></textarea>` : ''}
-    <fieldset><legend>What are you doing?</legend><div class="workflow-actions">${MeaCart.actions.map(a => `<label><input type="radio" name="item-action" value="${a}" ${a === action ? 'checked' : ''}> ${ACTION_LABEL[a]}</label>`).join('')}</div></fieldset>
+    ${needsApproval ? '<p>Borrow · return after use</p>' : `<fieldset><legend>What are you doing?</legend><div class="workflow-actions">${actions.map(a => `<label><input type="radio" name="item-action" value="${a}" ${a === action ? 'checked' : ''}> ${ACTION_LABEL[a]}</label>`).join('')}</div></fieldset>`}
     <div class="sheet-quantity-row"><label for="sheet-quantity">Quantity</label>${quantityControls(line?.qty || 1)}</div>
     <p id="sheet-warning" role="status"></p><p id="sheet-error" role="alert"></p>
     <button type="button" class="btn-primary" id="sheet-save">${line ? 'Update cart' : MeaCart.requiresManualVerification(item) ? 'Add special request' : 'Add to cart'}</button>`);
@@ -214,7 +231,8 @@ function openItemSheet(itemId, selectedAction) {
 }
 function changeCartAction(key, action, combine = false) {
   const line = state.cart[key];
-  if (submitBusy || !line || line.unavailable || action === line.action) return;
+  if (submitBusy || !line || line.unavailable || !MeaCart.actionsFor(line.item).includes(action) || action === line.action ||
+      pendingCheckoutRows().some(row => row.request.items.some(item => item.id === line.item.id))) return;
   const targetKey = MeaCart.key(line.item.id, action);
   const target = state.cart[targetKey];
   if (target && !combine) {
@@ -240,22 +258,25 @@ function changeCartAction(key, action, combine = false) {
   showToast(`${line.item.title}: ${ACTION_LABEL[action]} · ${qty}`);
 }
 function renderCart() {
+  renderCheckoutResult();
+  const locked = new Set(pendingCheckoutRows().map(row => row.request.clientId));
   const entries = Object.entries(state.cart);
   const container = document.getElementById('cart-list');
-  document.getElementById('cart-checkout-btn').disabled = !entries.length || entries.some(([,l]) => l.unavailable);
+  document.getElementById('cart-checkout-btn').disabled = !entries.length || entries.some(([,l]) => l.unavailable || !MeaCart.actionsFor(l.item).includes(l.action));
   container.innerHTML = entries.length ? entries.map(([key, l], index) => `<article class="cart-entry" data-cart-index="${index}">
     <div class="cart-entry-main"><h3>${esc(l.item.title)}</h3><p>${l.qty} ${l.qty === 1 ? 'unit' : 'units'} · ${esc(l.item.location || 'Location unassigned')}</p>
-    <div class="cart-action-toggle" role="group" aria-label="Action for ${esc(l.item.title)}">${MeaCart.actions.map(action => `<button type="button" data-cart-action="${action}" aria-pressed="${action === l.action}" ${l.unavailable || submitBusy ? 'disabled' : ''}>${ACTION_LABEL[action]}</button>`).join('')}</div>
+    <div class="cart-action-toggle" role="group" aria-label="Action for ${esc(l.item.title)}">${MeaCart.actionsFor(l.item).map(action => `<button type="button" data-cart-action="${action}" aria-pressed="${action === l.action}" ${l.unavailable || submitBusy || locked.has(l.clientId) ? 'disabled' : ''}>${ACTION_LABEL[action]}</button>`).join('')}</div>
+    ${!MeaCart.actionsFor(l.item).includes(l.action) ? '<p class="workflow-error">Choose Borrow or remove this item before submitting.</p>' : ''}
     ${MeaCart.requiresManualVerification(l.item) ? '<p class="workflow-warning">Special request · Awaiting SUS verification after submission. An email with verifier notes will be sent once accepted.</p>' : ''}
     ${l.unavailable ? '<p class="workflow-error">No longer in the catalog. Remove this entry to continue.</p>' : ''}
     ${l.changed ? '<p class="workflow-warning">Quantity changed since you selected this item. Review before submitting.</p>' : ''}</div>
-    <div class="cart-entry-actions"><button type="button" class="btn-secondary" data-edit ${l.unavailable ? 'disabled' : ''}>Edit</button><button type="button" class="btn-secondary" data-remove>Remove</button></div></article>`).join('') : '<div class="empty-state"><img class="svg-icon" src="icons/ui/shopping-basket.svg" alt=""><strong>Your cart is empty</strong><p>Choose items to borrow or consume.</p></div>';
+    <div class="cart-entry-actions"><button type="button" class="btn-secondary" data-edit ${l.unavailable || locked.has(l.clientId) || !MeaCart.actionsFor(l.item).includes(l.action) ? 'disabled' : ''}>Edit</button><button type="button" class="btn-secondary" data-remove ${locked.has(l.clientId) ? 'disabled' : ''}>Remove</button></div></article>`).join('') : '<div class="empty-state"><img class="svg-icon" src="icons/ui/shopping-basket.svg" alt=""><strong>Your cart is empty</strong><p>Choose items to borrow or consume.</p></div>';
   container.querySelectorAll('[data-cart-index]').forEach(row => {
     const [key, line] = entries[Number(row.dataset.cartIndex)];
     row.querySelectorAll('[data-cart-action]').forEach(button => { button.onclick = () => changeCartAction(key, button.dataset.cartAction); });
     row.querySelector('[data-edit]').onclick = () => openItemSheet(line.item.id, line.action);
     row.querySelector('[data-remove]').onclick = () => {
-      if (submitBusy) return;
+      if (submitBusy || locked.has(line.clientId)) return;
       invalidateAction(line.action);
       undoRemoval = {owner: draftOwner, key, line};
       delete state.cart[key]; saveCart(); updateCartBadge(); renderCart();
@@ -279,6 +300,25 @@ function bindCheckoutForm() {
   document.getElementById('submit-order-btn').onclick = submitOrder;
   ['project-select', 'committee-input'].forEach(id => document.getElementById(id).addEventListener('change', () => { invalidateAction(); saveCart(); }));
   document.getElementById('committee-input').addEventListener('input', () => { invalidateAction(); saveCart(); });
+  const maintenance = document.getElementById('maintenance-status-btn');
+  if (maintenance) maintenance.onclick = async () => {
+    const epoch = accountEpoch;
+    const output = document.getElementById('maintenance-status');
+    maintenance.disabled = true;
+    output.textContent = 'Checking inventory maintenance…';
+    try {
+      const result = await inventoryRequest('maintenanceStatus', {}, true);
+      if (epoch !== accountEpoch) return;
+      const receipts = result.receipts;
+      const repair = result.lastReconciliation;
+      output.textContent = (receipts.enabled
+        ? receipts.journalRowsPending + ' journal entries awaiting a receipt check. ' + (receipts.uncertain + receipts.failed) + ' deliveries need review. '
+        : 'Receipt worker setup is pending. ') +
+        (repair ? 'Last reconciliation ' + new Date(repair.at).toLocaleString() + '. ' + (repair.missing - repair.repaired + repair.conflicts) + ' differences in that batch.' : 'No reconciliation recorded yet.');
+    } catch (_) {
+      if (epoch === accountEpoch) output.textContent = 'Inventory maintenance status is unavailable.';
+    } finally { maintenance.disabled = false; }
+  };
 }
 async function submitCheckout(payload) {
   if (state.lastId?.verified || state.lastId?.accountKind === 'GUEST') await requireSchoolConnection();
@@ -287,45 +327,127 @@ async function submitCheckout(payload) {
   if (state.lastId?.verified || state.lastId?.accountKind === 'GUEST') return Promise.reject(new Error('Reconnect your school account before submitting. Your cart stays saved.'));
   return new Promise((resolve,reject)=>google.script.run.withSuccessHandler(resolve).withFailureHandler(reject).checkout(payload));
 }
+// Keep the exact submitted fields until the server acknowledges each group. Replay uses
+// the captured request even if inventory or a cloud draft changed since the first send.
+function checkoutKey(source = getMeaInventoryScriptUrl(), owner = draftOwner, identity = state.lastId?.googleUid || (state.lastId?.verified ? 'verified' : 'id')) {
+  return 'mea_checkout_v1:' + JSON.stringify([source, owner, identity]);
+}
+function checkoutReceipt() { return draftOwner ? readLocal(checkoutKey(), null) : null; }
+function pendingCheckoutRows(receipt = checkoutReceipt()) {
+  return (receipt?.rows || []).filter(row => ['unknown', 'transient'].includes(row.outcome));
+}
+function checkoutOutcome(request, result) {
+  if (result.queued) return 'queued';
+  if (result.ok) return request.requestOnly ? 'pending_review' : 'committed';
+  if (result.outcome === 'unknown') return 'unknown';
+  return result.retryable === false || result.outcome === 'rejected' ? 'rejected' : 'transient';
+}
+function applyCheckoutResults(receipt, results) {
+  for (const row of receipt.rows) {
+    const result = results.find(item => item.clientId === row.request.clientId);
+    if (!result) continue;
+    row.outcome = checkoutOutcome(row.request, result);
+    row.detail = result.ok ? '' : result.error || '';
+    row.reference = result.reference || '';
+  }
+}
+function removeRecordedCartLines(receipt) {
+  const recorded = new Set((receipt?.rows || []).filter(row => ['queued','committed','pending_review'].includes(row.outcome)).map(row => row.request.clientId));
+  for (const [key, line] of Object.entries(state.cart)) {
+    if (recorded.has(line.clientId)) delete state.cart[key];
+  }
+}
+function renderCheckoutResult() {
+  const receipt = checkoutReceipt();
+  for (const panelId of ['checkout-result-panel', 'history-checkout-result']) {
+    const panel = document.getElementById(panelId);
+    if (!panel) continue;
+    panel.hidden = !receipt?.rows?.length;
+    if (panel.hidden) { panel.replaceChildren(); continue; }
+    const rows = receipt.rows.map(row => {
+      const group = row.request;
+      const label = ({
+        committed: group.caseType === 'BORROWING' ? 'Borrow recorded' : 'Consumption recorded',
+        pending_review: 'Waiting for SUS review', queued: 'Saved on this device · waiting to sync',
+        unknown: 'Confirmation needed', transient: 'Try again', rejected: 'Request rejected'
+      })[row.outcome];
+      return `<article class="checkout-result-group"><strong>${esc(label)}</strong>
+        <p>${group.items.map(item => esc(item.title || 'Item') + ' × ' + esc(item.qty)).join(', ')}</p>
+        ${row.reference ? '<p>Reference ' + esc(row.reference) + '</p>' : ''}
+        ${row.detail ? '<p>' + esc(row.detail) + '</p>' : ''}</article>`;
+    }).join('');
+    const unknown = pendingCheckoutRows(receipt).length > 0;
+    const rejected = receipt.rows.some(row => row.outcome === 'rejected');
+    const confirmed = receipt.rows.some(row => ['committed','pending_review'].includes(row.outcome));
+    panel.innerHTML = `<h3 class="checkout-result-title">Latest checkout</h3>${rows}<div class="checkout-result-actions">
+      ${unknown ? '<button type="button" class="btn-secondary" data-check-result>Check submission</button>' : ''}
+      ${rejected ? '<button type="button" class="btn-secondary" data-edit-result>Edit items</button>' : ''}
+      ${confirmed && panelId === 'checkout-result-panel' ? '<button type="button" class="btn-secondary" data-view-result>My requests &amp; returns</button>' : ''}</div>`;
+    panel.querySelectorAll('[data-check-result]').forEach(btn => btn.onclick = () => submitOrder());
+    panel.querySelectorAll('[data-edit-result]').forEach(btn => btn.onclick = () => {showView('cart'); document.querySelector('[data-edit]:not([disabled])')?.focus();});
+    panel.querySelectorAll('[data-view-result]').forEach(btn => btn.onclick = () => showView('history'));
+  }
+}
+window.meaRenderCheckoutResult = renderCheckoutResult;
+window.meaQueueCheckoutResults = function(payload, results) {
+  const key = checkoutKey(payload.checkoutSource || getMeaInventoryScriptUrl(), payload.idNumber, 'id');
+  const receipt = readLocal(key, null);
+  if (!receipt?.rows?.some(row => results.some(result => result.clientId === row.request.clientId))) return;
+  // The offline worker owns retries. Its transient errors stay queued in this view.
+  applyCheckoutResults(receipt, results.map(result =>
+    !result.ok && result.retryable !== false && !result.manualRetry ? {...result, queued:true} : result));
+  writeLocal(key, receipt);
+  if (draftOwner && key === checkoutKey()) renderCheckoutResult();
+};
 window.meaCheckoutBusy = () => submitBusy;
 async function submitOrder() {
   if (submitBusy) return;
   if (!draftOwner) return showView('login');
-  if (!Object.keys(state.cart).length) return showToast('Your cart is empty.', true);
-  if (Object.values(state.cart).some(l => l.unavailable)) return showToast('Remove unavailable items before submitting.', true);
-  const epoch=accountEpoch, owner=draftOwner, fields=draftSnapshot(), groups=MeaCart.groups(state.cart);
-  const btn=document.getElementById('submit-order-btn');
-  submitBusy=true;clearTimeout(draftTimer);btn.disabled=true;btn.textContent=state.lastId?.verified && !verifiedMember ? 'Checking account…' : 'Submitting…';
-  for(const id of ['project-select','committee-input'])document.getElementById(id).disabled=true;
-  const outcomes=[];
+  const epoch = accountEpoch, source = getMeaInventoryScriptUrl(), key = checkoutKey();
+  let receipt = checkoutReceipt(), rows = pendingCheckoutRows(receipt);
+  if (!rows.length) {
+    if (!Object.keys(state.cart).length) return showToast('Your cart is empty.', true);
+    if (Object.values(state.cart).some(line => line.unavailable)) return showToast('Remove unavailable items before submitting.', true);
+    if (Object.values(state.cart).some(line => !MeaCart.actionsFor(line.item).includes(line.action))) return showToast('Choose Borrow for items that require SUS approval.', true);
+    const fields = draftSnapshot();
+    rows = MeaCart.groups(state.cart).map(group => {
+      const clientId = group.lines[0].clientId || uuid();
+      group.lines.forEach(line => line.clientId = clientId);
+      const request = {clientId, caseType:group.action, requestOnly:group.requestOnly, project:fields.project, committee:fields.committee,
+        items:group.lines.map(line => ({id:line.item.id, title:line.item.title, location:line.item.location || '', qty:line.qty, reason:line.reason || ''}))};
+      return {request, outcome:'unknown'};
+    });
+    receipt = {clientId:uuid(), rows};
+  }
+  const requests = rows.map(row => row.request);
+  const btn = document.getElementById('submit-order-btn');
+  const feedback = document.getElementById('cart-feedback');
+  const fields = ['project-select','committee-input'].map(id => document.getElementById(id));
+  let message = '';
+  submitBusy = true; clearTimeout(draftTimer); btn.disabled = true; btn.textContent = 'Submitting…';
+  fields.forEach(field => field.disabled = true);
   try {
-    const requests=groups.map(group=>{
-      const clientId=group.lines[0].clientId || uuid();
-      group.lines.forEach(line=>line.clientId=clientId);
-      return {clientId,caseType:group.action,requestOnly:group.requestOnly,project:fields.project,committee:fields.committee,
-        items:group.lines.map(line=>({id:line.item.id,title:line.item.title,location:line.item.location || '',qty:line.qty,reason:line.reason || ''}))};
-    });
-    saveCart();
-    const response=await submitCheckout({clientId:uuid(),idNumber:owner,groups:requests});
-    if(epoch!==accountEpoch)return;
-    const results=response?.queued ? requests.map(group=>({clientId:group.clientId,ok:true,queued:true})) : MeaCart.checkoutResults(requests,response?.results);
-    let changed=false;
-    groups.forEach((group,index)=>{
-      const result=results[index], label=(group.requestOnly?'Special request · ':'')+ACTION_LABEL[group.action];
-      if(result.ok) {
-        group.lines.forEach(line=>delete state.cart[MeaCart.key(line.item.id,line.action)]);
-        changed ||= !result.queued;
-        outcomes.push(`${label}: ${result.queued?'Waiting to sync':group.requestOnly?'Awaiting SUS verification · email after acceptance':'Submitted'}`);
-      } else outcomes.push(`${label}: Failed — ${result.error || 'Request rejected.'}`);
-    });
-    if(changed)invalidateReadData();
-  } catch(error) {if(epoch===accountEpoch)outcomes.push('Failed — '+error.message);}
-  finally {
-    submitBusy=false;btn.disabled=false;btn.textContent='SUBMIT ORDER';
-    for(const id of ['project-select','committee-input'])document.getElementById(id).disabled=false;
-    if(epoch===accountEpoch) {
-      saveCart();updateCartBadge();showView('cart');
-      document.getElementById('cart-feedback').textContent=outcomes.join(' · ');
+    if ((state.lastId?.verified || state.lastId?.accountKind === 'GUEST') && !navigator.onLine) throw new Error('Reconnect to submit. Your cart stays saved.');
+    if (state.lastId?.verified || state.lastId?.accountKind === 'GUEST') await requireSchoolConnection();
+    if (epoch !== accountEpoch || key !== checkoutKey()) return;
+    if (!saveCart() || !writeLocal(key, receipt)) throw new Error('Couldn’t save this submission on this device. Check available storage.');
+    const response = await submitCheckout({clientId:receipt.clientId, idNumber:draftOwner, checkoutSource:source, groups:requests});
+    if (epoch !== accountEpoch || key !== checkoutKey()) return;
+    const results = response?.queued ? requests.map(group => ({clientId:group.clientId, ok:true, queued:true})) : MeaCart.checkoutResults(requests, response?.results);
+    applyCheckoutResults(receipt, results);
+    if (!writeLocal(key, receipt)) throw new Error('Couldn’t save the confirmation. Check submission again with the same items.');
+    removeRecordedCartLines(receipt);
+    if (results.some(result => result.ok && !result.queued)) invalidateReadData();
+    message = 'Checkout results updated.';
+  } catch (error) {
+    message = pendingCheckoutRows().length ? 'Confirmation needed. Check submission before trying again. ' + error.message : error.message;
+  } finally {
+    submitBusy = false; btn.disabled = false; btn.textContent = 'Submit request';
+    fields.forEach(field => field.disabled = false);
+    if (epoch === accountEpoch && key === checkoutKey()) {
+      saveCart(); updateCartBadge(); showView('cart'); renderCheckoutResult();
+      feedback.classList.toggle('checkout-announcement', message === 'Checkout results updated.');
+      feedback.textContent = message;
       refreshActiveReadData();
     }
   }
@@ -495,7 +617,7 @@ async function loadCloudDraft() {
   // Background restoration must not replace an item editor or another open sheet.
   if (document.getElementById('workflow-dialog').open) return;
   const epoch = accountEpoch;
-  if(submitBusy)return;
+  if(submitBusy || pendingCheckoutRows().length)return;
   const edits=draftEditRevision;
   const wasLoaded = cloudLoaded;
   const data = await inventoryRequest('cartRead', {}, true);
@@ -510,7 +632,7 @@ async function loadCloudDraft() {
   } else applyCloudDraft(data);
 }
 async function syncCloudDraft() {
-  if (submitBusy || !verifiedMember || !cloudLoaded || !draftDirty || cloudBusy || cloudConflict || !navigator.onLine) return;
+  if (submitBusy || pendingCheckoutRows().length || !verifiedMember || !cloudLoaded || !draftDirty || cloudBusy || cloudConflict || !navigator.onLine) return;
   cloudBusy = true; const epoch = accountEpoch, snapshot = JSON.stringify(draftSnapshot());
   try {
     const data = await inventoryRequest('cartWrite', {expectedRevision: draftRevision, draft: JSON.parse(snapshot)}, true);
@@ -718,7 +840,7 @@ async function acceptGoogleAccount(data, user) {
   if (chosen) {state.cart=MeaCart.normalize(chosen.cart); writeLocal(draftKey(),{...chosen,cart:state.cart,dirty:true}); window.meaRestoreFields(); draftDirty=true;}
   renderIdentity(); updateHomeCardStates(); renderAccountControls();
   document.getElementById('google-account-status').textContent=(member.accountKind==='GUEST' ? 'Guest · ' + member.guestCode : 'Verified member') + ' · school account connected';
-  if (state.view==='login') showView('home');
+  if (state.view==='login') showView(window.location?.hash === '#inventory' ? 'catalog' : 'home');
   scheduleHistoryPrefetch();
 }
 window.meaHistoryReady = () => !(state.lastId?.verified || state.lastId?.accountKind === 'GUEST') || !!verifiedMember;
