@@ -1,0 +1,10 @@
+# GitHub Pages hosts the app. Keep the test server, its simulated roles and the
+# separately deployed Apps Script sources out of the generated site.
+exclude:
+  - tests
+  - apps-script
+  - docs
+  - README.md
+  - DEPLOYMENT-SUSCART.md
+  - node_modules
+  - vendor/bundle

@@ -118,7 +118,10 @@ test('reference Apps Script includes permissions, activity paths, and an admin-o
   const source = fs.readFileSync(path.join(__dirname, '..', 'apps-script', 'sus-dashboard-reference.gs'), 'utf8');
   for (const required of [
     'LockService.getScriptLock()',
-    'priorIdempotentResponse_',
+    'function pendingTrackerMoves_(key)',
+    'function finishBatch_(entry, recovering)',
+    'prior.hash !== hash',
+    'prior.value.pendingBatch',
     "requireLevel_(p, ['ADMIN', 'DASHBOARD'])",
     'ACTIVITY_LOG',
     'BATCH_ATOMIC_ABORT',

@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 288" fill="none">
+  <title>Supply crate with stationery, a radio and a member card</title>
+  <defs>
+    <pattern id="dots" width="5" height="5" patternUnits="userSpaceOnUse">
+      <circle cx="1.5" cy="1.5" r="1" fill="#073C36" opacity=".24"/>
+    </pattern>
+    <pattern id="ruler" width="20" height="17" patternUnits="userSpaceOnUse">
+      <path d="M1 2h13M1 10h7" stroke="#21443E" stroke-width="2" stroke-linecap="round"/>
+    </pattern>
+    <g id="shine" stroke="#13443C" stroke-width="2" stroke-linejoin="round">
+      <path d="M0-16Q2-2 13 0 2 2 0 16-2 2-13 0-2-2 0-16Z" fill="#FFF7D7"/>
+    </g>
+    <g id="vent" stroke="#103E37" stroke-width="2.6">
+      <rect width="11" height="38" rx="5.5" fill="#123F39"/>
+      <path d="M2 31V6Q2 2 6 2" stroke="#559D83" fill="none"/>
+    </g>
+  </defs>
+  <path fill="#216057" opacity=".18" d="M22 227q-5 4 8 7l179 39q10 3 23-1l98-33q15-6-1-9l-190-32q-7-2-16 0Z"/>
+  <use href="#shine" x="48" y="100"/><use href="#shine" transform="translate(311 108) scale(.83)"/>
+  <use href="#shine" transform="translate(255 24) scale(.53)"/>
+  <path d="M46 161l-12 2m15 8-8 7M309 77l6-9m-1 16 12-3M88 47 77 33m18 9-2-13" stroke="#1B564B" stroke-width="3.8" stroke-linecap="round"/>
+  <g stroke="#0C3833" stroke-width="3.4" stroke-linejoin="round" stroke-linecap="round">
+    <!-- Back lip and inside of the bin. -->
+    <path d="m54 133 91-24 159 24-89 31Z" fill="#186452"/>
+    <path d="m55 133 88-28q4-1 8 0l154 23v9l-155-23-94 29Z" fill="#5FA88A"/>
+    <!-- File folders -->
+    <g transform="rotate(7 172 97)">
+      <path d="M121 163V53q0-6 6-6h36l10 10h61q6 0 6 6v102Z" fill="#FFAD53"/>
+      <rect x="128" y="61" width="105" height="104" rx="4" fill="#FFF9D9"/>
+      <rect x="133" y="67" width="107" height="102" rx="4" fill="#FFF9D9"/>
+      <path d="M141 76h43m-43 7h33" stroke-width="2.3"/>
+      <path d="m116 166 7-70q1-6 6-6h46l11-10h55q6 0 5 7l-7 82Z" fill="#FFDA6F"/>
+      <path d="M125 100h63" stroke="#FFF1AA" stroke-width="3.5"/>
+    </g>
+    <!-- Ruler and pencil -->
+    <g transform="rotate(-18 106 113)">
+      <rect x="92" y="52" width="29" height="118" rx="3" fill="#FFE487"/>
+      <circle cx="107" cy="64" r="4" fill="#FFFCDA" stroke-width="2"/>
+      <path fill="url(#ruler)" stroke="none" d="M94 77h20v77H94z"/>
+    </g>
+    <g transform="rotate(-27 93 141)">
+      <path d="M85 83l8-22 8 22v77H85Z" fill="#FF8462"/>
+      <path d="M85 83l8-22 8 22-5-3-3 4-3-4Z" fill="#FFF0C0" stroke-width="2.5"/>
+      <path d="M93 61l-2 8h4z" fill="#133833"/>
+      <path d="M93 86v64" stroke-width="2"/>
+    </g>
+    <!-- Two handles and steel blades -->
+    <g transform="rotate(12 170 101)">
+      <path d="M146 57q6 18 31 99l14 2q-7-46-34-102" fill="#AFD1C6"/>
+      <path d="M185 58q-4 21-35 104l-13-2q6-43 37-106" fill="#E7F3E7"/>
+      <path fill="#FF8462" fill-rule="evenodd" d="M161 46c4 15 2 27-7 30s-22-5-26-20c-5-17-1-29 8-31 9-3 20 5 25 21Zm-9 3c-3-10-9-17-14-15-4 1-6 9-2 19 3 10 9 16 14 14 5-1 5-10 2-18Zm16-5c-5 16-4 29 6 32 10 4 22-5 27-21 6-17 2-30-7-33-11-4-21 5-26 22Zm9 3c3-11 10-18 14-16 5 2 6 10 2 21-4 10-10 17-15 15-4-2-5-10-1-20Z"/>
+      <circle cx="164" cy="104" r="5" fill="#FFE39D" stroke-width="2.4"/>
+    </g>
+    <!-- Radio -->
+    <g transform="rotate(12 257 112)">
+      <rect x="264" y="34" width="9" height="71" rx="4.5" fill="#154439"/>
+      <rect x="261" y="71" width="15" height="26" rx="4" fill="#387768"/>
+      <rect x="228" y="74" width="16" height="22" rx="3" fill="#2F6F60"/>
+      <rect x="215" y="87" width="68" height="86" rx="10" fill="#154439"/>
+      <rect x="216" y="87" width="60" height="86" rx="10" fill="#377A69"/>
+      <rect x="225" y="97" width="42" height="24" rx="4" fill="#D0F1AB"/>
+      <path d="M231 113v-3m5 3v-6m5 6v-9m12 1h7m-7 6h5" stroke-width="2.3"/>
+      <path d="M228 130h36m-36 7h36m-36 7h36" stroke-width="3"/>
+    </g>
+    <!-- Bin, vents, label -->
+    <path d="m59 146 155 26 87-27-10 86-77 30L75 232Z" fill="#48AF92"/>
+    <path d="m214 172 87-27-10 86-77 30Z" fill="#21826F"/>
+    <path d="m218 176 79-27-10 78-69 27Z" fill="url(#dots)" stroke="none"/>
+    <path d="m56 132 158 24 91-28q3 0 3 3v11l-94 31-158-26q-4-1-4-5v-7q0-3 4-3Z" fill="#78D6A9"/>
+    <path d="m214 156 91-28q3 0 3 3v11l-94 31Z" fill="#3D9F83"/>
+    <path d="m61 138 146 23M70 155l8 66" stroke="#B9EAC0" stroke-width="2.5"/>
+    <path d="m72 222 142 29 78-29M63 162l151 27 85-29" stroke-width="2.5"/>
+    <path d="m238 173 36-12-1 10q0 3-4 4l-28 10q-4 1-4-3Z" fill="#124037"/>
+    <g transform="matrix(.95 .185 .075 1 84 174)">
+      <use href="#vent"/><use href="#vent" x="21"/><use href="#vent" x="42"/>
+      <use href="#vent" x="63"/><use href="#vent" x="84"/><use href="#vent" x="105"/>
+    </g>
+    <g transform="matrix(.88 -.32 -.1 .88 231 199)">
+      <use href="#vent"/><use href="#vent" x="20"/><use href="#vent" x="40"/>
+    </g>
+    <!-- Lanyard and visitor pass -->
+    <path d="M175 165c-8-17-12-43 6-45 21-2 19 39 7 68" stroke-width="9"/>
+    <path d="M175 164c-8-16-12-42 6-44 21-2 19 39 7 68" stroke="#FF916F" stroke-width="4"/>
+    <g transform="rotate(16 180 213)">
+      <rect x="151" y="182" width="58" height="68" rx="7" fill="#073C36" opacity=".22" stroke="none"/>
+      <rect x="152" y="178" width="54" height="66" rx="6" fill="#FFF9E7" stroke-width="3"/>
+      <rect x="156" y="183" width="46" height="10" rx="3" fill="#FF8D69" stroke="none"/>
+      <path d="M172 188h14" stroke-width="2.5"/>
+      <circle cx="179" cy="209" r="11" fill="#96DFBF" stroke-width="2.1"/>
+      <path d="m179 201 2 5 6 .5-4.5 4 1 5.5-4.5-2.5-5 2.5 1-5.5-4-4 6-.5Z" stroke="none" fill="#155141"/>
+      <path d="M164 227h30m-25 7h20" stroke-width="2.5"/>
+    </g>
+  </g>
+</svg>

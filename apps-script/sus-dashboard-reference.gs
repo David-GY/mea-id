@@ -83,10 +83,13 @@ function doPost(e) {
   return route_(e, parseBody_(e));
 }
 
+// One call can reuse a workbook handle and header positions. Always read access and state from Sheets.
+var trackerRequest_ = null;
 function route_(e, body) {
   var p = mergeParams_(e, body);
   var action = String(p.action || '').trim();
 
+  trackerRequest_ = {columns:new Map()};
   try {
     switch (action) {
       case 'deets':
@@ -118,6 +121,8 @@ function route_(e, body) {
     }
   } catch (err) {
     return respond_({ ok: false, error: String(err && err.message || err) });
+  } finally {
+    trackerRequest_ = null;
   }
 }
 
@@ -182,7 +187,13 @@ function activeSpreadsheet_() {
   // Always use the explicit tracker file. This prevents a bound script that
   // was opened from another spreadsheet from silently reading the wrong data.
   var id = PropertiesService.getScriptProperties().getProperty('TRACKER_SPREADSHEET_ID') || SUS_DASHBOARD.SPREADSHEET_ID;
-  return SpreadsheetApp.openById(id);
+  if (trackerRequest_ && trackerRequest_.id === id) return trackerRequest_.book;
+  var book = SpreadsheetApp.openById(id);
+  if (trackerRequest_) {
+    trackerRequest_.id = id;
+    trackerRequest_.book = book;
+  }
+  return book;
 }
 
 function sheet_(name, required) {
@@ -276,11 +287,23 @@ function stateTable_(sheet) {
 }
 
 function columnIndex_(headers, candidates, fallback) {
-  var wanted = candidates.map(normalizeHeader_);
-  for (var i = 0; i < headers.length; i++) {
-    if (wanted.indexOf(normalizeHeader_(headers[i])) !== -1) return i;
+  // Each table read produces a fresh header array. Cache only column numbers for that array,
+  // never cell values. Multiple aliases still resolve to the leftmost matching column.
+  var lookups, key, missing = fallback == null ? -1 : fallback;
+  if (trackerRequest_) {
+    var tables = trackerRequest_.columns;
+    if (!tables.has(headers)) tables.set(headers, new Map());
+    lookups = tables.get(headers);
+    key = JSON.stringify(candidates);
+    if (lookups.has(key)) {
+      var cached = lookups.get(key);
+      return cached < 0 ? missing : cached;
+    }
   }
-  return fallback == null ? -1 : fallback;
+  var wanted = candidates.map(normalizeHeader_);
+  var index = headers.findIndex(function (header) { return wanted.indexOf(normalizeHeader_(header)) !== -1; });
+  if (lookups) lookups.set(key, index);
+  return index < 0 ? missing : index;
 }
 
 function objectValue_(row, headers, candidates, fallback) {
@@ -488,7 +511,19 @@ function buildStateRows_() {
   return result;
 }
 
-function mainRecord_(row, headers, headerRow) {
+function mainProjectHeaders_(headers) {
+  var known = [
+    'Email', 'Email Address', 'ID Number', 'Student ID', 'ID', 'Full Name', 'Name',
+    'Nickname', 'Nick Name', 'Last Name', 'Department', 'Dept', 'Batch', 'Year',
+    'Phone', 'ID Location', 'Location', 'Requires ID?', 'Requires ID', 'ID Required'
+  ].map(normalizeHeader_);
+  return headers.filter(function (header) {
+    var label = normalizeHeader_(header);
+    return known.indexOf(label) === -1 && label.indexOf('timestamp') === -1;
+  });
+}
+
+function mainRecord_(row, headers, headerRow, projectHeaders) {
   // MAIN historically used B/C, while newer sheets use labeled columns.
   var idNumber = rowId_(row, headers, headerRow ? 1 : 0);
   var fullName = rowName_(row, headers, headerRow ? 2 : 1);
@@ -498,14 +533,7 @@ function mainRecord_(row, headers, headerRow) {
   var requiresId = parseBool_(objectValue_(row, headers, ['Requires ID?', 'Requires ID', 'ID Required']));
   var projects = [];
   if (headerRow) {
-    var known = [
-      'Email', 'Email Address', 'ID Number', 'Student ID', 'ID', 'Full Name', 'Name',
-      'Nickname', 'Nick Name', 'Last Name', 'Department', 'Dept', 'Batch', 'Year',
-      'Phone', 'ID Location', 'Location', 'Requires ID?', 'Requires ID', 'ID Required'
-    ].map(normalizeHeader_);
-    projects = headers.filter(function (header) {
-      return known.indexOf(normalizeHeader_(header)) === -1 && normalizeHeader_(header).indexOf('timestamp') === -1;
-    }).filter(function (header) {
+    projects = (projectHeaders || mainProjectHeaders_(headers)).filter(function (header) {
       var value = String(row[header] == null ? '' : row[header]).trim().toLowerCase();
       return value && ['0', 'false', 'no', 'n'].indexOf(value) === -1;
     });
@@ -556,15 +584,16 @@ function stateForSources_(sources, requiresId) {
   return requiresId === false ? 'NOT_REQUIRED' : 'MISSING';
 }
 
-function dashboardData_() {
+function dashboardSnapshot_() {
   var main = displayTable_(sheet_(SUS_DASHBOARD.MAIN));
+  var projectHeaders = mainProjectHeaders_(main.headers);
   var states = buildStateRows_();
   var cbab = projectRoster_(SUS_DASHBOARD.CBAB);
   var byId = {};
 
   main.rows.forEach(function (row) {
     if (isIgnorableMainRow_(row, main.headers)) return;
-    var member = mainRecord_(row, main.headers, main.headerRow);
+    var member = mainRecord_(row, main.headers, main.headerRow, projectHeaders);
     if (!member.idNumber) return;
     if (!byId[member.idNumber]) {
       byId[member.idNumber] = member;
@@ -625,6 +654,12 @@ function dashboardData_() {
     return member;
   });
 
+  return {main:main, states:states, cbab:cbab, members:members};
+}
+
+function dashboardData_() {
+  var snapshot = dashboardSnapshot_();
+  var main = snapshot.main, states = snapshot.states, cbab = snapshot.cbab;
   var rawTabs = {
     main: main.rows.filter(function (row) {
       return !isIgnorableMainRow_(row, main.headers);
@@ -644,7 +679,7 @@ function dashboardData_() {
     ok: true,
     revision: revision_(),
     generatedAt: new Date().toISOString(),
-    members: members,
+    members: snapshot.members,
     rawTabs: rawTabs
   });
 }
@@ -670,40 +705,58 @@ function activitySheet_() {
   return sheet;
 }
 
-function activityEvents_() {
-  var table = displayTable_(activitySheet_());
+function activityEvents_(table) {
+  // Tracker move recovery calls this with no argument and must see the entire log.
+  table = table || displayTable_(activitySheet_());
+  var fields = SUS_DASHBOARD.ACTIVITY_HEADERS.map(function (header) {
+    return header.toLowerCase().replace(/[^a-z0-9]+(.)/g, function (_, character) {
+      return character.toUpperCase();
+    });
+  });
   return table.rows.map(function (row) {
     var event = {};
-    SUS_DASHBOARD.ACTIVITY_HEADERS.forEach(function (header) {
-      var value = row[header] == null ? '' : row[header];
-      var field = header.toLowerCase().replace(/[^a-z0-9]+(.)/g, function (_, character) {
-        return character.toUpperCase();
-      });
-      event[field] = value;
+    SUS_DASHBOARD.ACTIVITY_HEADERS.forEach(function (header, index) {
+      event[fields[index]] = row[header] == null ? '' : row[header];
     });
     event.eventId = String(event.eventId || '').trim();
     return event;
   }).filter(function (event) { return event.eventId; });
 }
 
-function activity_(p) {
-  var events = activityEvents_();
-  var cursor = normalizeId_(p.cursor);
-  var start = 0;
+// Use one snapshot. Only format rows that will actually be sent to the dashboard.
+// A move recovering its audit entry still calls activityEvents_() on the whole log.
+function activityBatch_(cursor) {
+  var rows = displayTable_(activitySheet_()).rows;
+  // Leave real IDs and the recovery log intact. Give later occurrences a
+  // page key so both older clients and new clients can merge and advance.
+  var ids = rows.map(function (row) { return normalizeId_(row['Event ID']); });
+  var reserved = new Set(ids), seen = new Set();
+  var keys = ids.map(function (id, index) {
+    if (!id || !seen.has(id)) { seen.add(id); return id; }
+    var key = '~mea-row-' + (index + 2);
+    while (reserved.has(key)) key = '~' + key;
+    return key;
+  });
+  var start = 0, after = NaN;
   if (cursor) {
-    var index = events.map(function (event) { return event.eventId; }).indexOf(cursor);
-    if (index >= 0) {
-      start = index + 1;
-    } else {
-      var cursorTime = Date.parse(cursor);
-      if (!isNaN(cursorTime)) {
-        events = events.filter(function (event) {
-          return Date.parse(event.serverTimestamp) > cursorTime;
-        });
-      }
-    }
+    var index = keys.indexOf(cursor);
+    if (index >= 0) start = index + 1;
+    else after = Date.parse(cursor);
   }
-  var batch = events.slice(start, start + 250);
+  var page = [];
+  for (var i = start; i < rows.length && page.length < 250; i++) {
+    var row = rows[i];
+    if (!normalizeId_(row['Event ID'])) continue;
+    if (!isNaN(after) && !(Date.parse(row['Server timestamp']) > after)) continue;
+    if (keys[i] !== ids[i]) row = Object.assign({}, row, {'Event ID': keys[i]});
+    page.push(row);
+  }
+  return activityEvents_({rows:page});
+}
+
+function activity_(p) {
+  var cursor = normalizeId_(p.cursor);
+  var batch = activityBatch_(cursor);
   return respond_({
     ok: true,
     revision: revision_(),
@@ -751,27 +804,6 @@ function idempotencySheet_() {
   return sheet;
 }
 
-function priorIdempotentResponse_(key, hash) {
-  if (!key) return null;
-  var table = displayTable_(idempotencySheet_());
-  var keyIndex = columnIndex_(table.headers, ['Idempotency key'], 0);
-  var hashIndex = columnIndex_(table.headers, ['Request hash'], 3);
-  var responseIndex = columnIndex_(table.headers, ['Response JSON'], 5);
-  for (var i = 0; i < table.rows.length; i++) {
-    var row = table.rows[i];
-    if (String(row[table.headers[keyIndex]] || '') !== key) continue;
-    if (String(row[table.headers[hashIndex]] || '') !== hash) {
-      throw new Error('Idempotency key was reused with a different request');
-    }
-    try {
-      return JSON.parse(String(row[table.headers[responseIndex]] || ''));
-    } catch (err) {
-      throw new Error('Stored idempotency response is invalid');
-    }
-  }
-  return null;
-}
-
 function rememberIdempotentResponse_(key, p, hash, response) {
   if (!key) return;
   idempotencySheet_().appendRow([
@@ -795,8 +827,8 @@ function preferredColumn_(sheetName, p) {
   return p.col;
 }
 
-function trackedColumn_(sheet, preferred) {
-  var table = stateTable_(sheet);
+function trackedColumn_(sheet, preferred, table) {
+  table = table || stateTable_(sheet);
   if (table.headerRow) {
     var detected = columnIndex_(table.headers, ['ID Number', 'Student ID', 'ID'], -1);
     if (detected >= 0) return detected + 1;
@@ -809,7 +841,7 @@ function removeIdRows_(sheet, id, preferred) {
   var table = stateTable_(sheet);
   var firstDataRow = table.headerRow ? 2 : 1;
   if (sheet.getLastRow() < firstDataRow) return 0;
-  var column = trackedColumn_(sheet, preferred);
+  var column = trackedColumn_(sheet, preferred, table);
   var values = sheet.getRange(firstDataRow, column, sheet.getLastRow() - firstDataRow + 1, 1).getDisplayValues();
   var removed = 0;
   for (var i = values.length - 1; i >= 0; i--) {
@@ -823,7 +855,7 @@ function removeIdRows_(sheet, id, preferred) {
 
 function appendStateRow_(sheet, id, member, project, preferred) {
   var table = stateTable_(sheet);
-  var targetColumn = trackedColumn_(sheet, preferred);
+  var targetColumn = trackedColumn_(sheet, preferred, table);
   // State tabs own the lookup formulas. Write only the tracked ID cell;
   // even blank values in a full-row write can block an ARRAYFORMULA spill.
   var firstDataRow = table.headerRow ? 2 : 1;
@@ -838,15 +870,10 @@ function appendStateRow_(sheet, id, member, project, preferred) {
   return rowNumber;
 }
 
-function appendActivity_(p, member, previousState, nextState, result, details) {
-  var sheet = activitySheet_();
-  if (sheet.getLastRow() < 1) {
-    sheet.getRange(1, 1, 1, SUS_DASHBOARD.ACTIVITY_HEADERS.length).setValues([SUS_DASHBOARD.ACTIVITY_HEADERS]);
-  }
-  var timestamp = new Date();
-  var event = {
+function makeActivityEvent_(p, member, previousState, nextState, result, details) {
+  return {
     eventId: p.moveEventId || eventId_(),
-    serverTimestamp: timestamp.toISOString(),
+    serverTimestamp: new Date().toISOString(),
     actorId: normalizeId_(p.actorId),
     actorName: normalizeId_(p.actorName),
     actionType: p.moveEventId ? 'TRACKER_MOVE' : 'BATCH_MOVE',
@@ -860,8 +887,18 @@ function appendActivity_(p, member, previousState, nextState, result, details) {
     result: result,
     details: details || ''
   };
+}
+
+function appendActivity_(p, member, previousState, nextState, result, details) {
+  return appendEvent_(activitySheet_(), makeActivityEvent_(p, member, previousState, nextState, result, details));
+}
+
+function appendEvent_(sheet, event) {
+  if (sheet.getLastRow() < 1) {
+    sheet.getRange(1, 1, 1, SUS_DASHBOARD.ACTIVITY_HEADERS.length).setValues([SUS_DASHBOARD.ACTIVITY_HEADERS]);
+  }
   sheet.appendRow([
-    event.eventId, timestamp, event.actorId, event.actorName,
+    event.eventId, new Date(event.serverTimestamp), event.actorId, event.actorName,
     event.actionType, event.targetId, event.targetName, event.project,
     event.previousState, event.newState, event.batchId,
     event.deviceClientId, event.result, event.details
@@ -918,12 +955,19 @@ function legacyMoveOne_(p, id, destination) {
   };
 }
 
-function pendingTrackerMoves_() {
+function pendingTrackerMoves_(key) {
   var ledger = idempotencySheet_();
   if (ledger.getLastRow() < 2) return [];
   return ledger.getRange(2, 1, ledger.getLastRow() - 1, 6).getValues().flatMap(function(row, index) {
-    if (String(row[0]).indexOf('tracker:') !== 0) return [];
-    return [{row:index + 2, key:row[0], hash:row[3], value:JSON.parse(row[5])}];
+    var storedKey = String(row[0]);
+    // Only decode pending work and the requested replay, not every historical response.
+    if (storedKey !== key && !/^\{"(?:params|pendingBatch)":/.test(String(row[5]))) return [];
+    var entry = {row:index + 2, key:storedKey, hash:row[3], value:JSON.parse(row[5])};
+    // Finish publishing a reserved revision before any writer can claim the next one.
+    if (entry.value.pendingBatch && entry.value.response.revision) {
+      entry.value = publishBatch_(entry);
+    }
+    return [entry];
   });
 }
 
@@ -955,6 +999,9 @@ function finishTrackerMove_(entry) {
 
 function recoverTrackerMoves_(entries, ids) {
   entries.forEach(function(entry) {
+    if (entry.value.pendingBatch && entry.value.response.results.some(function(r) { return ids.indexOf(r.idNumber) >= 0; })) {
+      entry.value = finishBatch_(entry, true);
+    }
     if (entry.value.params && ids.indexOf(entry.value.member.idNumber) >= 0) entry.value = finishTrackerMove_(entry);
   });
 }
@@ -985,7 +1032,7 @@ function legacyTracker_(p) {
       project:normalizeId_(p.project), deviceId:normalizeId_(p.deviceId), col:normalizeId_(p.col),
       colInv:normalizeId_(p.colInv), colProj:normalizeId_(p.colProj), colDep:normalizeId_(p.colDep)};
     var hash = JSON.stringify([params.actorId, destination, id, params.project, params.col, params.colInv, params.colProj, params.colDep]);
-    var entries = pendingTrackerMoves_();
+    var entries = pendingTrackerMoves_(key);
     var prior = entries.find(function(entry) { return entry.key === key; });
     if (prior && prior.hash !== hash) return failure('conflict', 'Move identifier was reused with a different request');
     if (prior && !prior.value.params) return respond_(Object.assign({}, prior.value, {status:'replayed'}));
@@ -1013,6 +1060,65 @@ function batchId_(p) {
   return normalizeId_(p.batchId) || Utilities.getUuid();
 }
 
+// Called only under the script lock. The ledger stores both the original events
+// and, once all writes have flushed, the exact revision to publish on retry.
+function publishBatch_(entry) {
+  var response = entry.value.response;
+  if (Number(revision_()) < Number(response.revision)) {
+    PropertiesService.getScriptProperties().setProperty(SUS_DASHBOARD.REVISION_PROPERTY, response.revision);
+  }
+  idempotencySheet_().getRange(entry.row, 6).setValue(JSON.stringify(response));
+  SpreadsheetApp.flush();
+  return response;
+}
+
+function finishBatch_(entry, recovering) {
+  try {
+    return applyBatchIntent_(entry, recovering);
+  } catch (err) {
+    // Commit any buffered partial rows while the lock is still held. A retry
+    // must see them when it checks for existing IDs and events.
+    SpreadsheetApp.flush();
+    throw err;
+  }
+}
+
+function applyBatchIntent_(entry, recovering) {
+  var intent = entry.value, response = intent.response, destination = intent.destination;
+  var activity = activitySheet_(), target = sheet_(destination);
+  var tabs = [SUS_DASHBOARD.INVENTORY, SUS_DASHBOARD.WITH_PROJECT, SUS_DASHBOARD.DEPLOYED];
+  var sheets = tabs.map(function(name) { return sheet_(name, false); });
+  var targetColumn = preferredColumn_(destination, intent.columns);
+  var logged = new Set(), arrived = new Set();
+  if (recovering) {
+    var last = activity.getLastRow();
+    if (last > 1) {
+      activity.getRange(2, 1, last - 1, 1).getDisplayValues().forEach(function(row) { logged.add(row[0]); });
+    }
+    var table = stateTable_(target), column = trackedColumn_(target, targetColumn, table);
+    var start = table.headerRow ? 2 : 1;
+    if (target.getLastRow() >= start) {
+      target.getRange(start, column, target.getLastRow() - start + 1, 1).getDisplayValues()
+        .forEach(function(row) { arrived.add(normalizeId_(row[0])); });
+    }
+  }
+  response.events.forEach(function(event) {
+    var id = event.targetId;
+    if (!arrived.has(id)) {
+      sheets.forEach(function(sheet, index) {
+        removeIdRows_(sheet, id, preferredColumn_(tabs[index], intent.columns));
+      });
+      appendStateRow_(target, id, null, event.project, targetColumn);
+    }
+    if (!logged.has(event.eventId)) appendEvent_(activity, event);
+  });
+  SpreadsheetApp.flush();
+  response.revision = String(Number(revision_()) + 1);
+  idempotencySheet_().getRange(entry.row, 6).setValue(JSON.stringify(intent));
+  SpreadsheetApp.flush();
+  return publishBatch_(entry);
+}
+
 function batchMove_(p) {
   var ids = unique_(idList_(p.ids || p.data));
   var destination = canonicalStateTab_(p.destination || p.sheet);
@@ -1024,30 +1130,29 @@ function batchMove_(p) {
   if (!ids.length) throw new Error('No IDs supplied');
 
   p.batchId = batchId_(p);
-  var key = normalizeId_(p.idempotencyKey || p.clientId || p.batchId);
+  var key = normalizeId_(p.idempotencyKey || p.clientId) || p.batchId;
   p.idempotencyKey = key;
   var hash = requestHash_(p);
 
   var lock = LockService.getScriptLock();
   lock.waitLock(30000);
   try {
-    var prior = priorIdempotentResponse_(key, hash);
-    if (prior) return respond_(prior);
-    recoverTrackerMoves_(pendingTrackerMoves_(), ids);
+    var entries = pendingTrackerMoves_(key);
+    var prior = entries.find(function(entry) { return entry.key === key; });
+    if (prior && prior.hash !== hash) throw new Error('Idempotency key was reused with a different request');
+    if (prior) return respond_(prior.value.pendingBatch ? finishBatch_(prior, true) : prior.value);
+    if (key.indexOf('tracker:') === 0) throw new Error('Reserved tracker idempotency key');
+    if (/^=/.test(key) || /^=/.test(p.batchId)) throw new Error('Invalid batch identifier');
+    recoverTrackerMoves_(entries, ids);
 
     // Preflight every dependency before changing any state row. In
     // particular, a missing ACTIVITY_LOG must not cause a partial move.
-    var targetSheet = sheet_(destination);
-    var stateSheets = [
-      sheet_(SUS_DASHBOARD.INVENTORY, false),
-      sheet_(SUS_DASHBOARD.WITH_PROJECT, false),
-      sheet_(SUS_DASHBOARD.DEPLOYED, false)
-    ];
+    sheet_(destination);
     activitySheet_();
 
     // Re-read after the lock: this is the authoritative concurrency snapshot.
-    var snapshot = JSON.parse(dashboardData_().getContent());
-    var members = snapshot.members || [];
+    // No HTTP serialization or raw-tab projection is needed to validate a batch.
+    var members = dashboardSnapshot_().members;
     var results = [];
 
     ids.forEach(function (id) {
@@ -1113,34 +1218,29 @@ function batchMove_(p) {
         revision: revision_()
       };
       rememberIdempotentResponse_(key, p, hash, rejected);
+      SpreadsheetApp.flush();
       return respond_(rejected);
     }
 
     var events = [];
+    var actor = {batchId:p.batchId, project:project, actorId:p.actorId, actorName:p.actorName, deviceId:p.deviceId};
     results.forEach(function (result) {
       if (result.result === 'noop') return;
-      var member = members.filter(function (item) { return item.idNumber === result.idNumber; })[0];
-      stateSheets.forEach(function (stateSheet, index) {
-        var name = [SUS_DASHBOARD.INVENTORY, SUS_DASHBOARD.WITH_PROJECT, SUS_DASHBOARD.DEPLOYED][index];
-        removeIdRows_(stateSheet, result.idNumber, preferredColumn_(name, p));
-      });
-      appendStateRow_(targetSheet, result.idNumber, member, project, preferredColumn_(destination, p));
-      var event = appendActivity_(p, member, result.previousState, result.newState, 'SUCCESS', 'Atomic batch move');
+      var member = {idNumber:result.idNumber, fullName:result.name};
+      events.push(makeActivityEvent_(actor, member, result.previousState, result.newState, 'SUCCESS', 'Atomic batch move'));
       result.result = 'applied';
-      events.push(event);
     });
 
-    var response = {
-      ok: true,
-      accepted: true,
-      atomic: true,
-      batchId: p.batchId,
-      results: results,
-      events: events,
-      revision: incrementRevision_()
+    var intent = {
+      pendingBatch:true, destination:destination,
+      columns:{col:p.col, colInv:p.colInv, colProj:p.colProj, colDep:p.colDep},
+      response:{ok:true, accepted:true, atomic:true, batchId:p.batchId, results:results, events:events, revision:null}
     };
-    rememberIdempotentResponse_(key, p, hash, response);
-    return respond_(response);
+    // Leave room for the revision in the same Sheets cell before any state write.
+    if (JSON.stringify(intent).length > 49970) throw new Error('Batch too large. Split it into smaller batches.');
+    rememberIdempotentResponse_(key, p, hash, intent);
+    SpreadsheetApp.flush();
+    return respond_(finishBatch_({row:idempotencySheet_().getLastRow(), value:intent}, false));
   } finally {
     lock.releaseLock();
   }

@@ -4,9 +4,10 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <script src="mobile-viewport.js?v=27"></script>
-<title>MEA</title>
+<title>SUScart · MEA</title>
+<meta name="description" content="Find supplies in the MEA Room, submit requests and record returns.">
 <link rel="manifest" href="manifest.json">
-<meta name="theme-color" content="#0a3535">
+<meta name="theme-color" content="#092b2a">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -14,411 +15,474 @@
 <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
 <link rel="icon" type="image/png" sizes="64x64" href="icons/favicon-64.png">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:ital,wght@0,400;0,500;0,600;0,700;0,800;1,600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="inventory.css?v=35">
-<link rel="stylesheet" href="dashboard.css?v=1">
-<link rel="stylesheet" href="appearance.css?v=45">
-<link rel="stylesheet" href="signin-loading.css?v=40">
-<script src="appearance.js"></script>
+<link rel="preload" href="fonts/plus-jakarta-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="appearance.css?v=47">
+<link rel="stylesheet" href="inventory.css?v=47">
+<link rel="stylesheet" href="supplies.css?v=47">
+<link rel="stylesheet" href="dashboard.css?v=47">
+<link rel="stylesheet" href="signin-loading.css?v=47">
+<script src="appearance.js?v=47"></script>
 </head>
 <body>
+<script src="ui-icons.js?v=47"></script>
+<a class="skip-link" href="#workspace">Skip to content</a>
 <div class="desktop-frame">
-  <div id="app">
-
-    <!-- ===================== Header ===================== -->
-    <header class="mea-header" id="app-header">
-      <div class="mea-header-titles">
-        <h1>SUSCart</h1>
-        <p>Management Engineering Association</p>
-      </div>
-      <div class="mea-header-actions">
-        <button class="icon-btn" id="cart-icon-btn" title="Cart" aria-label="Open cart">
-          <img class="svg-icon" src="icons/ui/shopping-basket.svg" alt=""><span class="cart-badge" id="cart-badge" style="display:none;">0</span>
+  <header class="mea-header" id="app-header" hidden>
+    <div class="header-inner">
+      <button type="button" id="logo-home-btn" class="wordmark" aria-label="SUScart home">
+        <img src="brand/mea-logo-lightgray.png" class="brand-mea" alt="MEA">
+        <span>SUScart</span>
+      </button>
+      <nav id="bottom-nav" class="primary-nav" aria-label="Main">
+        <button type="button" class="nav-btn" data-view="home"><svg class="icon" aria-hidden="true"><use href="#i-home"/></svg>Home</button>
+        <button type="button" class="nav-btn" data-view="catalog"><svg class="icon" aria-hidden="true"><use href="#i-box"/></svg>Supplies</button>
+        <button type="button" class="nav-btn" data-view="cart" id="cart-icon-btn">
+          Cart<span class="visually-hidden" id="cart-unit-label"></span><span class="nav-cart-icon" aria-hidden="true"><svg class="icon" aria-hidden="true"><use href="#i-cart"/></svg><span class="cart-badge" id="cart-badge" hidden>0</span></span>
         </button>
-        <button class="icon-btn" id="contact-icon-btn" title="Contact" aria-label="Contact SUS"><img class="svg-icon" src="icons/ui/contact.svg" alt=""></button>
+        <button type="button" class="nav-btn" data-view="history"><svg class="icon" aria-hidden="true"><use href="#i-requests"/></svg>Requests</button>
+      </nav>
+      <div class="header-actions">
+        <button type="button" class="icon-btn help-btn" data-view="help" aria-label="Help and contacts" title="Help and contacts"><svg class="icon" aria-hidden="true"><use href="#i-help"/></svg></button>
+        <button type="button" class="account-link" id="account-btn" data-view="settings" title="Account and settings" aria-label="Account and settings">
+          <span id="account-initials" class="avatar" aria-hidden="true"></span>
+          <span id="header-name"></span><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>
+        </button>
       </div>
-    </header>
-
-    <div class="order-sync-pill" id="orderSyncPill" onclick="window.flushPendingOrders && window.flushPendingOrders()">
-      <div class="order-sync-dot"></div>
-      <span class="order-sync-text">0 pending</span>
     </div>
+  </header>
+  <div id="app">
+    <button type="button" class="order-sync-pill" id="orderSyncPill">
+      <span class="order-sync-dot"></span><span class="order-sync-text" role="status"></span>
+    </button>
+    <main id="workspace" tabindex="-1">
 
-    <!-- ===================== View: Login ===================== -->
-    <section class="view active" id="view-login">
+    <!-- Sign in -->
+    <section class="view active" id="view-login" aria-labelledby="login-heading">
       <div class="login-wrap">
-        <div class="login-logo">
-          <img src="brand/mea-logo-lightgray.png" alt="MEA">
-        </div>
-        <label class="id-input-label" for="login-id-input" style="margin-top:56px;">MEMBER ID NUMBER</label>
-        <div class="id-input-row" style="max-width:320px;width:100%;">
-          <input type="text" inputmode="numeric" id="login-id-input" placeholder="e.g. 212345" maxlength="6"
-            style="text-align:center;flex:1 1 100%;" autocomplete="off" spellcheck="false" />
-        </div>
-        <button type="button" class="btn-primary login-enter-btn" id="login-enter-btn">Continue with member ID</button>
-        <button type="button" class="btn-secondary" id="google-login">Continue with school Google account</button>
-        <p class="case-hint" id="google-login-status" role="status">Sign in with your student.ateneo.edu Google account. Students outside the MEA roster enter as guests; we record their name and school email for inventory accountability. ID-only entry remains available.</p>
-        <div class="login-error" id="login-error" role="alert"></div>
-        <details class="entry-help" id="login-help">
-          <summary>Help &amp; how to sign in</summary>
-          <div class="entry-help-body">
-            <p><strong>Sign in:</strong> Enter your 6-digit MEA ID and choose <em>Continue with member ID</em>, or use your <code>@student.ateneo.edu</code> Google account.</p>
-            <p><strong>Browse supplies:</strong> Pick an item, choose borrow or consume, set quantity, and submit your cart. Items marked for SUS approval require staff verification.</p>
-            <p><strong>My requests &amp; returns:</strong> Track submitted requests and record item returns from Home.</p>
+        <div class="login-intro">
+          <div class="brand-lockup">
+            <img src="brand/mea-logo-lightgray.png" alt="MEA">
+            <img src="brand/sus-logo-white.png" alt="SUS">
           </div>
-        </details>
+          <div class="login-pitch">
+            <strong>SUScart</strong>
+            <p>Borrow, use and return supplies from the MEA Room.</p>
+          </div>
+          <img src="brand/supply-crate.svg" class="login-art" width="360" height="288" alt="">
+        </div>
+        <div class="login-form">
+          <h1 id="login-heading">Sign in</h1>
+          <label for="login-id-input">Member ID number</label>
+          <div class="login-input-row">
+            <svg class="icon" aria-hidden="true"><use href="#i-id"/></svg>
+            <input type="text" inputmode="numeric" id="login-id-input" placeholder="6-digit ID" maxlength="6"
+              autocomplete="off" spellcheck="false" aria-describedby="login-error">
+          </div>
+          <div class="login-error" id="login-error" role="alert"></div>
+          <button type="button" class="btn-primary" id="login-enter-btn">Continue with member ID</button>
+          <div class="login-divider">or</div>
+          <button type="button" class="btn-secondary" id="google-login">
+            <svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true">
+              <path fill="#4285F4" d="M22.6 12.3c0-.8-.1-1.6-.2-2.3H12v4.3h6a5.3 5.3 0 0 1-2.2 3.4v2.8h3.6c2-1.9 3.2-4.7 3.2-8.2Z"/>
+              <path fill="#34A853" d="M12 23c3 0 5.5-1 7.4-2.6l-3.6-2.8a7 7 0 0 1-3.8 1.1 6.7 6.7 0 0 1-6.3-4.6H2v2.8A11.1 11.1 0 0 0 12 23Z"/>
+              <path fill="#FBBC05" d="M5.7 14.1a6.8 6.8 0 0 1 0-4.2V7H2a11 11 0 0 0 0 10Z"/>
+              <path fill="#EA4335" d="M12 5.3c1.7 0 3.1.6 4.3 1.7l3.2-3.1A10.6 10.6 0 0 0 12 1 11 11 0 0 0 2 7l3.7 2.9A6.6 6.6 0 0 1 12 5.3Z"/>
+            </svg>Continue with school Google account
+          </button>
+          <p class="login-note">Use your <strong>@student.ateneo.edu</strong> account. If you’re outside the MEA roster, we record your name and school email as a guest for inventory tracking.</p>
+          <p id="google-login-status" role="status"></p>
+          <details class="entry-help" id="login-help">
+            <summary>Which sign-in should I use?<svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></summary>
+            <p>MEA members can use a six-digit ID on this device. Sign in with Google to sync your cart across devices or use verified project permissions.</p>
+            <p>Guests can request supplies and return their own loans with a school account.</p>
+          </details>
+        </div>
       </div>
     </section>
 
-    <!-- ===================== View: Home ===================== -->
-    <section class="view" id="view-home">
-      <div class="top-brand">
-        <img class="top-brand-mea" src="brand/mea-logo-lightgray.png" alt="MEA">
-        <img class="top-brand-sus" src="brand/sus-logo-white.png" alt="SUS">
-      </div>
-      <div class="identity-block">
-        <div class="identity-id" id="home-identity-id">—</div>
-        <div class="identity-name" id="home-identity-name">—</div>
-      </div>
-
-      <div class="home-nav-list">
-        <div class="home-nav-card" id="home-nav-inventory" role="button" tabindex="0">
-          <div class="home-nav-icon"><img class="svg-icon" src="icons/ui/archive-box.svg" alt=""></div>
-          <div class="home-nav-text">
-            <div class="home-nav-title">Browse supplies</div>
-            <div class="home-nav-sub">Check quantities, borrow or consume supplies</div>
-          </div>
-          <div class="home-nav-chevron" aria-hidden="true">›</div>
+    <!-- Home -->
+    <section class="view" id="view-home" aria-labelledby="home-heading">
+      <div class="page-heading home-heading">
+        <div class="identity-block">
+          <h1 id="home-heading">Hello, <span id="home-identity-name">there</span></h1>
+          <div class="identity-id" id="home-identity-id"></div>
         </div>
-        <div class="home-nav-card" id="home-nav-history" role="button" tabindex="0">
-          <div class="home-nav-icon"><img class="svg-icon" src="icons/ui/book-open.svg" alt=""></div>
-          <div class="home-nav-text">
-            <div class="home-nav-title">My requests &amp; returns</div>
-            <div class="home-nav-sub">Track borrow &amp; consume requests and return items</div>
+        <div class="sidebar-brand"><img src="brand/sus-logo-white.png" alt="SUS"></div>
+      </div>
+      <div class="home-actions">
+        <button type="button" class="home-supplies" id="home-nav-inventory">
+          <span class="home-primary-copy">
+            <span class="eyebrow">MEA Room</span>
+            <strong>Browse supplies</strong>
+            <span>Find equipment and materials for your next project.</span>
+            <span class="hero-action">Open catalog <svg class="icon" aria-hidden="true"><use href="#i-right"/></svg></span>
+          </span>
+          <img class="home-art" src="brand/supply-crate.svg" width="360" height="288" alt="">
+        </button>
+        <div class="home-requests">
+          <button type="button" id="home-nav-history">My requests &amp; returns <svg class="icon" aria-hidden="true"><use href="#i-right"/></svg></button>
+          <div id="home-request-summary">
+            <p>Check approvals, record returns and see previous requests.</p>
           </div>
-          <div class="home-nav-chevron" aria-hidden="true">›</div>
         </div>
       </div>
-
-      <section class="home-staff-section" id="home-staff-tools" aria-labelledby="home-staff-tools-heading" hidden>
-        <div class="home-section-heading" id="home-staff-tools-heading">SUS Dept</div>
-        <div class="home-nav-list">
-          <div class="home-nav-card" id="home-nav-idtracker" role="button" tabindex="0">
-            <div class="home-nav-icon"><img class="svg-icon" src="icons/ui/id-badge.svg" alt=""></div>
-            <div class="home-nav-text">
-              <div class="home-nav-title">ID Tracker</div>
-              <div class="home-nav-sub" id="idtracker-sub">Scan &amp; verify a MEA ID</div>
-            </div>
-            <div class="home-nav-chevron" aria-hidden="true">›</div>
-          </div>
-          <div class="home-nav-card" id="home-nav-dashboard" role="button" tabindex="0">
-            <div class="home-nav-icon"><img class="svg-icon" src="icons/ui/chart-bar.svg" alt=""></div>
-            <div class="home-nav-text">
-              <div class="home-nav-title">SUS Dashboard</div>
-              <div class="home-nav-sub" id="dashboard-sub">Analytics &amp; reports</div>
-            </div>
-            <div class="home-nav-chevron" aria-hidden="true">›</div>
-          </div>
+      <section id="home-staff-tools" aria-labelledby="home-staff-tools-heading" hidden>
+        <h2 id="home-staff-tools-heading">SUS Dept</h2>
+        <div class="staff-tools">
+          <button type="button" class="action-row" id="home-nav-review" hidden>
+            <span class="action-icon"><svg class="icon" aria-hidden="true"><use href="#i-requests"/></svg></span>
+            <span><strong>Review requests</strong><small>Approvals across all projects</small></span><svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg>
+          </button>
+          <button type="button" class="action-row" id="home-nav-idtracker" hidden>
+            <span class="action-icon"><svg class="icon" aria-hidden="true"><use href="#i-id"/></svg></span>
+            <span><strong>ID Tracker</strong><small id="idtracker-sub">Scan or enter a member ID</small></span><svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg>
+          </button>
+          <button type="button" class="action-row" id="home-nav-dashboard" hidden>
+            <span class="action-icon"><svg class="icon" aria-hidden="true"><use href="#i-dashboard"/></svg></span>
+            <span><strong>SUS Dashboard</strong><small id="dashboard-sub">Check readiness and recent activity</small></span><svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg>
+          </button>
         </div>
+      </section>
+      <section id="recent-supplies" aria-labelledby="recent-heading" hidden>
+        <h2 id="recent-heading">Recently requested</h2>
+        <div id="recent-items"></div>
       </section>
     </section>
 
-    <!-- ===================== View: Settings ===================== -->
-    <section class="view" id="view-settings">
-
-      <div class="top-brand">
-        <img class="top-brand-mea" src="brand/mea-logo-lightgray.png" alt="MEA">
-        <img class="top-brand-sus" src="brand/sus-logo-white.png" alt="SUS">
-      </div>
-      <div class="identity-block">
-        <div class="identity-id" id="settings-identity-id">—</div>
-        <div class="identity-name" id="settings-identity-name">—</div>
-      </div>
-
-      <div class="appearance-setting"><label for="appearance-select">Appearance</label><select id="appearance-select"><option value="dark">MEA Green</option><option value="garden">Garden Green</option><option value="coffee">Coffee</option><option value="plum">Plum</option></select></div>
-
-      <div class="id-input-label" style="text-align:left;margin-top:6px;">ID TRACKER SCRIPT URL</div>
-      <div class="id-input-row">
-        <input type="url" id="settings-script-url" placeholder="https://script.google.com/macros/s/…/exec"
-          autocomplete="off" spellcheck="false" style="text-align:left;font-size:12px;font-weight:400;letter-spacing:0;">
-      </div>
-
-      <div class="id-input-label" style="text-align:left;">INVENTORY SCRIPT URL</div>
-      <div class="id-input-row">
-        <input type="url" id="settings-inventory-url" placeholder="https://script.google.com/macros/s/…/exec"
-          autocomplete="off" spellcheck="false" style="text-align:left;font-size:12px;font-weight:400;letter-spacing:0;">
-      </div>
-
-      <details class="settings-token-dropdown">
-      <summary>Access tokens <span>(optional)</span></summary>
-      <label class="id-input-label" for="settings-tracker-token" style="text-align:left;">ID TRACKER ACCESS TOKEN</label>
-      <div class="id-input-row">
-        <input type="password" id="settings-tracker-token" placeholder="Leave blank if your script doesn't require one"
-          autocomplete="off" spellcheck="false" style="text-align:left;font-size:12px;font-weight:400;letter-spacing:0;">
-      </div>
-      <label class="id-input-label" for="settings-inventory-token" style="text-align:left;">INVENTORY ACCESS TOKEN</label>
-      <div class="id-input-row">
-        <input type="password" id="settings-inventory-token" placeholder="Leave blank if your script doesn't require one"
-          autocomplete="off" spellcheck="false" style="text-align:left;font-size:12px;font-weight:400;letter-spacing:0;">
-      </div>
-      </details>
-      <button class="btn-secondary" id="settings-save-btn" style="margin-top:14px;">Save</button>
-      <div class="setup-status" id="settingsStatus"></div>
-      <div id="maintenance-controls" hidden>
-        <button type="button" class="btn-secondary" id="maintenance-status-btn">Check inventory maintenance</button>
-        <p id="maintenance-status" role="status"></p>
-      </div>
-
-      <div class="home-nav-list home-nav-list-single" style="margin-top:22px;">
-        <button type="button" class="btn-secondary" id="google-connect">Connect school account</button><p id="google-account-status" role="status"></p><div class="home-nav-card" id="settings-install-btn" role="button" tabindex="0">
-          <div class="home-nav-icon"><img class="svg-icon" src="icons/ui/arrow-down-to-line.svg" alt=""></div>
-          <div class="home-nav-text">
-            <div class="home-nav-title">Download MEA App</div>
-            <div class="home-nav-sub">Install to your home screen</div>
+    <!-- Settings -->
+    <section class="view" id="view-settings" aria-labelledby="settings-heading">
+      <div class="page-heading"><h1 id="settings-heading">Account &amp; settings</h1></div>
+      <div class="settings-layout">
+        <section class="section-surface account-panel">
+          <div class="identity-block">
+            <span class="avatar" id="settings-initials" aria-hidden="true"></span>
+            <div><h2 id="settings-identity-name">Member</h2><div class="identity-id" id="settings-identity-id"></div></div>
           </div>
-          <div class="home-nav-chevron" aria-hidden="true">›</div>
+          <p id="google-account-status" role="status"></p>
+          <button type="button" class="btn-secondary" id="google-connect">Connect school account</button>
+          <details class="account-menu" hidden>
+            <summary><span class="account-email"></span><span class="visually-hidden">Google account options</span><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></summary>
+            <div class="account-options">
+              <button type="button" data-account-action="id">Use ID-only entry</button>
+              <button type="button" data-account-action="google">Change Google account</button>
+            </div>
+          </details>
+          <button type="button" class="text-button" id="logout-link">Log out</button>
+        </section>
+        <div class="settings-options">
+          <section class="section-surface">
+            <h2><label for="appearance-select">Appearance</label></h2>
+            <div class="appearance-setting">
+              <span class="theme-swatch" aria-hidden="true"></span>
+              <select id="appearance-select">
+                <option value="dark">MEA Green</option>
+                <option value="garden">Garden Green</option>
+                <option value="coffee">Coffee</option>
+                <option value="plum">Plum</option>
+              </select>
+            </div>
+          </section>
+          <button type="button" class="action-row" id="settings-install-btn">
+            <span class="action-icon"><svg class="icon" aria-hidden="true"><use href="#i-install"/></svg></span>
+            <span><strong>Install MEA App</strong><small>Add a shortcut to your home screen</small></span><svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg>
+          </button>
+          <section class="section-surface" id="maintenance-controls" hidden>
+            <h2>Inventory maintenance</h2>
+            <p>Check receipt delivery and recent journal repairs.</p>
+            <button type="button" class="btn-secondary" id="maintenance-status-btn">Check inventory maintenance</button>
+            <p id="maintenance-status" role="status"></p>
+          </section>
+          <details class="section-surface advanced-settings">
+            <summary>Service connections<svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></summary>
+            <p>These settings connect this device to the MEA spreadsheets. Only change them with instructions from SUS.</p>
+            <label for="settings-script-url">ID Tracker script URL</label>
+            <input type="url" id="settings-script-url" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off" spellcheck="false">
+            <label for="settings-inventory-url">Inventory script URL</label>
+            <input type="url" id="settings-inventory-url" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off" spellcheck="false">
+            <details class="settings-token-dropdown">
+              <summary>Access tokens (optional)<svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></summary>
+              <label for="settings-tracker-token">ID Tracker access token</label>
+              <input type="password" id="settings-tracker-token" autocomplete="off" spellcheck="false">
+              <label for="settings-inventory-token">Inventory access token</label>
+              <input type="password" id="settings-inventory-token" autocomplete="off" spellcheck="false">
+            </details>
+            <button type="button" class="btn-secondary" id="settings-save-btn">Save connections</button>
+            <div class="setup-status" id="settingsStatus" role="status"></div>
+          </details>
         </div>
       </div>
-
-      <div class="logout-row"><a id="logout-link">Log out</a><details class="account-menu" hidden><summary aria-label="Google account options"><span class="account-email"></span></summary><div class="account-options"><button type="button" data-account-action="id" aria-label="Use ID-only entry">Use ID-only entry</button><button type="button" data-account-action="google" aria-label="Change Google account">Change Google account</button></div></details></div>
     </section>
 
-    <!-- ===================== View: Help ===================== -->
-    <section class="view" id="view-help">
-      <div class="top-brand">
-        <img class="top-brand-mea" src="brand/mea-logo-lightgray.png" alt="MEA">
-        <img class="top-brand-sus" src="brand/sus-logo-white.png" alt="SUS">
+    <!-- Help -->
+    <section class="view" id="view-help" aria-labelledby="help-heading">
+      <div class="page-heading"><h1 id="help-heading">Help &amp; contacts</h1></div>
+      <div class="settings-layout">
+        <section class="section-surface help-topics">
+          <h2>Using SUScart</h2>
+          <details>
+            <summary>Should I borrow or consume?<svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></summary>
+            <p>Choose <strong>Borrow</strong> for items you’ll bring back. Choose <strong>Consume</strong> for materials you’ll use up, like paper. You can combine both in one cart.</p>
+            <p>The catalog shows the last quantity SUS recorded. Check the location or ask SUS to confirm what’s there.</p>
+          </details>
+          <details>
+            <summary>What needs approval?<svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></summary>
+            <p>Items marked <strong>Approval required</strong> are borrow-only. The item lists the department that reviews it. Explain how you’ll use it. For MEA IDs, include a masterfile link that SUS can open.</p>
+            <p>Check the decision and notes in Requests before collecting the item.</p>
+          </details>
+          <details>
+            <summary>How do I return part of a loan?<svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></summary>
+            <p>Open Requests, find the borrowing record and choose <strong>Return items</strong>. Enter only the quantity you’re bringing back. The rest stays open.</p>
+            <button type="button" class="text-button" data-view="history">Open requests <svg class="icon" aria-hidden="true"><use href="#i-right"/></svg></button>
+          </details>
+          <details>
+            <summary>Did my request go through?<svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></summary>
+            <p>Check the latest checkout in Cart. <strong>Waiting to sync</strong> means the request is on this device. Reconnect and keep the app open. If confirmation is missing, use <strong>Check submission</strong> to retry the same request safely.</p>
+            <button type="button" class="text-button" data-view="cart">Open cart <svg class="icon" aria-hidden="true"><use href="#i-right"/></svg></button>
+          </details>
+        </section>
+        <section class="section-surface">
+          <h2>Contact SUS</h2>
+          <p>Reach the team on Messenger or Telegram.</p>
+          <div class="contact-list" id="help-contact-list"></div>
+        </section>
       </div>
-      <div class="identity-block">
-        <div class="identity-id" id="help-identity-id">—</div>
-        <div class="identity-name" id="help-identity-name">—</div>
-      </div>
-
-      <div class="help-title">Contact</div>
-      <div class="help-sub">For concerns, contact SUS below.</div>
-
-      <div class="contact-list" id="help-contact-list" style="padding:0 20px;"></div>
-      <button type="button" class="btn-secondary" id="open-character-runner" style="margin:24px auto;">Play character runner</button>
+      <button type="button" class="text-button runner-link" id="open-character-runner">
+        <img src="brand/catalog-runner.png" alt="" width="26" height="28">Play character runner
+      </button>
     </section>
 
-    <!-- ===================== View: History ===================== -->
-    <section class="view" id="view-history">
-      <div class="top-brand">
-        <img class="top-brand-mea" src="brand/mea-logo-lightgray.png" alt="MEA">
-        <img class="top-brand-sus" src="brand/sus-logo-white.png" alt="SUS">
+    <!-- Requests and returns -->
+    <section class="view" id="view-history" aria-labelledby="history-heading">
+      <div class="page-heading">
+        <h1 id="history-heading">Requests &amp; returns</h1>
+        <div class="page-tools">
+          <button type="button" class="icon-btn" id="history-deleted-toggle" aria-pressed="false" aria-label="Deleted records" title="Deleted records"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg></button>
+          <button type="button" class="icon-btn" id="history-refresh" aria-label="Refresh history" title="Refresh history"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button>
+        </div>
       </div>
-      <div class="identity-block">
-        <div class="identity-id" id="history-identity-id">—</div>
-        <div class="identity-name" id="history-identity-name">—</div>
-      </div>
-
-      <div class="history-head">
-        <h2 class="history-title">My requests &amp; returns</h2><button type="button" class="btn-secondary" id="history-deleted-toggle" aria-pressed="false" aria-label="Deleted records" title="Deleted records"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M9 6V4h6v2M5 6l1 14h12l1-14M10 10v6M14 10v6"/></svg></button>
-        <button type="button" class="btn-secondary" id="history-refresh" aria-label="Refresh history" title="Refresh history"><svg aria-hidden="true"
-  xmlns="http://www.w3.org/2000/svg"
-  width="20"
-  height="20"
-  viewBox="0 0 24 24"
-  fill="none"
-  stroke="currentColor"
-  stroke-width="2"
-  stroke-linecap="round"
-  stroke-linejoin="round"
->
-  <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
-  <path d="M21 3v5h-5" />
-</svg>
-</button>
-        <select id="history-project-select" class="history-project-select" style="display:none;">
-          <option value="">Project/Dept</option>
+      <div class="history-controls">
+        <div class="segmented" id="history-scope" role="group" aria-label="Whose requests">
+          <button type="button" data-history-tab="personal" aria-pressed="true">Personal</button>
+          <button type="button" data-history-tab="project" aria-pressed="false">Project</button>
+        </div>
+        <select id="history-project-select" aria-label="Project or department" hidden>
+          <option value="">Choose project or department</option>
         </select>
+        <div class="search-field">
+          <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="history-search" aria-label="Search requests" placeholder="Find a request" autocomplete="off">
+        </div>
       </div>
-
-
+      <div id="history-deleted-note" class="notice" hidden>Viewing deleted records <button type="button" class="text-button" id="history-active">Show active records</button></div>
+      <div id="history-sync" role="status" hidden></div>
       <section id="history-checkout-result" aria-label="Latest checkout" hidden></section>
-      <div class="history-section-label">Special requests</div>
-      <div class="history-list" id="history-special-list"></div>
-      <div class="history-section-label">Pending</div>
-      <div class="history-list" id="history-pending-list">
-        <div class="history-empty">No pending requests yet</div>
+      <div id="review-alerts" role="alert"></div>
+      <div id="return-queue" role="status"></div>
+      <div class="history-filters" role="group" aria-label="Request status" id="history-filters">
+        <button type="button" data-history-filter="all" aria-pressed="true">All</button>
+        <button type="button" data-history-filter="pending" aria-pressed="false">To return</button>
+        <button type="button" data-history-filter="special" aria-pressed="false">Approvals</button>
+        <button type="button" data-history-filter="resolved" aria-pressed="false">Resolved</button>
       </div>
-
-      <div class="history-section-label">Resolved</div>
-      <div class="history-list" id="history-total-list">
-        <div class="history-empty">Nothing logged yet</div>
+      <div id="history-search-status" role="status" class="visually-hidden"></div>
+      <section id="history-special" aria-labelledby="special-heading">
+        <h2 class="history-section-label" id="special-heading">Awaiting approval</h2>
+        <div class="history-list" id="history-special-list"></div>
+      </section>
+      <section id="history-pending" aria-labelledby="pending-heading">
+        <h2 class="history-section-label" id="pending-heading">To return</h2>
+        <div class="history-list" id="history-pending-list"></div>
+      </section>
+      <section id="history-resolved" aria-labelledby="resolved-heading">
+        <h2 class="history-section-label" id="resolved-heading">Resolved</h2>
+        <div class="history-list" id="history-total-list"></div>
+      </section>
+      <div id="history-no-match" class="empty-state" hidden>
+        <strong id="history-no-match-title">No matching requests</strong>
+        <button class="btn-secondary" type="button" id="history-clear">Clear search and filters</button>
       </div>
     </section>
 
-    <!-- ===================== View: SUS Dashboard ===================== -->
-    <section class="view dashboard-view" id="view-dashboard">
-      <div class="top-brand">
-        <img class="top-brand-mea" src="brand/mea-logo-lightgray.png" alt="MEA">
-        <img class="top-brand-sus" src="brand/sus-logo-white.png" alt="SUS">
-      </div>
-      <div class="dashboard-title-row">
-        <div>
-          <div class="eyebrow">SUS OPERATIONS</div>
-          <h2 class="dashboard-title">ID Operations Dashboard</h2>
-          <p class="dashboard-subtitle">Deployment readiness, project rosters, and live activity.</p>
+    <!-- ID operations are read-only. Use the separate Tracker to move an ID. -->
+    <section class="view dashboard-view" id="view-dashboard" aria-labelledby="dashboard-heading">
+      <button class="text-button back-link" type="button" data-view="home"><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg>Home</button>
+      <div class="page-heading">
+        <h1 id="dashboard-heading">SUS Dashboard</h1>
+        <div class="page-tools">
+          <span class="dashboard-connection" id="dashboard-connection-state" role="status"></span>
+          <button type="button" class="icon-btn" id="dashboard-refresh-btn" aria-label="Refresh dashboard" title="Refresh dashboard"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button>
         </div>
-        <div class="dashboard-connection" id="dashboard-connection-state" role="status" aria-live="polite">Not loaded</div>
       </div>
-
-      <div class="dashboard-alert" id="dashboard-error" role="alert" hidden></div>
-      <div class="dashboard-loading" id="dashboard-loading" aria-label="Loading dashboard" hidden>
-        <div class="dashboard-skeleton-cards"><div class="skeleton dashboard-skeleton-card"></div><div class="skeleton dashboard-skeleton-card"></div><div class="skeleton dashboard-skeleton-card"></div></div>
-        <div class="skeleton dashboard-skeleton-panel"></div>
+      <div id="dashboard-error" class="dashboard-alert" role="alert" hidden></div>
+      <div id="dashboard-loading" role="status" hidden>
+        <span class="visually-hidden">Loading ID records…</span>
+        <div class="dashboard-card-grid" aria-hidden="true">
+          <div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>
+        </div>
         <div class="skeleton dashboard-skeleton-panel"></div>
       </div>
-
       <div id="dashboard-content" hidden>
-        <div class="dashboard-section-head compact-head">
-          <div><div class="eyebrow">AT A GLANCE</div><h3>Operations overview</h3></div>
-          <button type="button" class="text-button" id="dashboard-refresh-btn">Refresh</button>
+        <div class="dashboard-card-grid" id="dashboard-summary-cards" role="group" aria-label="View roster by ID status"></div>
+        <div id="dashboard-additional" role="group" aria-label="Other ID statuses" hidden></div>
+        <div class="dashboard-shortcuts">
+          <button type="button" class="text-button" id="dashboard-find-btn"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>Find a member</button>
+          <button type="button" class="text-button" id="view-all-activity-btn" data-view="activity-log"><svg class="icon" aria-hidden="true"><use href="#i-activity"/></svg>Activity log<svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg></button>
         </div>
-        <div class="dashboard-card-grid" id="dashboard-summary-cards" aria-label="ID operation totals"></div>
-
-        <div class="dashboard-panel">
-          <div class="dashboard-section-head"><div><div class="eyebrow">PROJECTS</div><h3>Project readiness</h3></div><span class="muted" id="readiness-formula-note">Deployment readiness</span></div>
-          <div class="readiness-list" id="dashboard-readiness-list"></div>
+        <div class="dashboard-split">
+          <section class="dashboard-panel" aria-labelledby="readiness-heading">
+            <div class="dashboard-section-head">
+              <h2 id="readiness-heading">Project readiness</h2>
+              <span class="dashboard-meta" id="dashboard-project-count"></span>
+            </div>
+            <p class="dashboard-meta" id="readiness-formula-note">Share of required IDs already deployed. Select a project to see its roster.</p>
+            <div id="dashboard-readiness-list"></div>
+            <button class="text-button" id="dashboard-projects-more" type="button" hidden>Show more projects</button>
+          </section>
+          <section class="dashboard-panel dashboard-preview-panel" aria-labelledby="preview-heading">
+            <div class="dashboard-section-head">
+              <h2 id="preview-heading">Recent activity</h2>
+              <button type="button" class="text-button preview-all" data-view="activity-log" aria-label="View all activity">View all<svg class="icon" aria-hidden="true"><use href="#i-right"/></svg></button>
+            </div>
+            <div id="dashboard-preview-note" class="dashboard-meta" hidden></div>
+            <div id="dashboard-activity-preview" class="activity-preview"></div>
+          </section>
         </div>
-
-        <div class="dashboard-panel" id="dashboard-roster-panel">
-          <div class="dashboard-section-head planner-head"><div><div class="eyebrow">SHEET ROSTER</div><h3>Project roster</h3><p class="muted">Read-only view of the members and ID states currently reflected by the tracker sheets.</p></div></div>
-          <div class="planner-controls">
-            <label class="dashboard-field">Project
-              <select id="dashboard-project-select" aria-label="Select a project"><option value="">Select a project</option></select>
-            </label>
+        <section class="dashboard-panel" id="dashboard-roster-panel" aria-labelledby="roster-heading">
+          <div class="dashboard-section-head">
+            <h2 id="roster-heading" tabindex="-1">Member roster</h2>
+            <span class="dashboard-meta">Read only</span>
           </div>
-          <div class="filter-chip-row" id="dashboard-roster-filters" role="group" aria-label="Project roster filters"></div>
-          <div class="planner-list" id="dashboard-roster-list"></div>
-        </div>
-
-        <div class="dashboard-panel dashboard-preview-panel">
-          <div class="dashboard-section-head"><div><div class="eyebrow">AUDIT TRAIL</div><h3>Recent activity</h3></div><button type="button" class="text-button" id="view-all-activity-btn">View all activity</button></div>
-          <div class="activity-preview" id="dashboard-activity-preview"></div>
-        </div>
+          <div class="roster-controls">
+            <div class="search-field">
+              <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+              <input type="search" id="roster-search" autocomplete="off" aria-label="Search by name, ID number or department" placeholder="Name, ID or department">
+            </div>
+            <select id="dashboard-project-select" aria-label="Project"><option value="">All projects</option></select>
+            <select id="dashboard-state-select" aria-label="ID status"><option value="all">All statuses</option></select>
+          </div>
+          <div class="result-summary">
+            <span id="roster-results" role="status"></span>
+            <button type="button" class="text-button" id="roster-clear" hidden>Clear filters</button>
+          </div>
+          <div id="dashboard-roster-list"></div>
+          <button type="button" class="text-button" id="dashboard-roster-more" hidden>Show more members</button>
+        </section>
       </div>
     </section>
 
-    <!-- ===================== View: Activity Log ===================== -->
-    <section class="view dashboard-view activity-view" id="view-activity-log">
-      <div class="top-brand">
-        <img class="top-brand-mea" src="brand/mea-logo-lightgray.png" alt="MEA">
-        <img class="top-brand-sus" src="brand/sus-logo-white.png" alt="SUS">
-      </div>
-      <div class="dashboard-title-row">
-        <div>
-          <div class="eyebrow">AUDIT TRAIL</div>
-          <h2 class="dashboard-title">Activity Log</h2>
-          <p class="dashboard-subtitle">Server-ordered ID operations shared across devices.</p>
+    <section class="view dashboard-view" id="view-activity-log" aria-labelledby="activity-heading">
+      <button class="text-button back-link" type="button" data-view="dashboard"><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg>SUS Dashboard</button>
+      <div class="page-heading">
+        <h1 id="activity-heading">Activity log</h1>
+        <div class="page-tools">
+          <span id="activity-connection-state" class="dashboard-connection"></span>
+          <button type="button" class="icon-btn" id="activity-refresh-btn" title="Refresh activity" aria-label="Refresh activity"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button>
         </div>
-        <div class="dashboard-connection" id="activity-connection-state" role="status" aria-live="polite">Not loaded</div>
       </div>
-      <div class="dashboard-alert" id="activity-error" role="alert" hidden></div>
-      <div class="activity-toolbar">
-        <span class="muted" id="activity-last-refresh">No successful refresh yet</span>
-        <button type="button" class="text-button" id="activity-refresh-btn">Refresh</button>
+      <div id="activity-error" class="dashboard-alert" role="alert" hidden></div>
+      <div id="activity-cached-note" class="dashboard-meta" hidden></div>
+      <div class="search-field">
+        <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+        <input type="search" id="activity-search" autocomplete="off" aria-label="Search activity by name, ID, project or status" placeholder="Search activity">
       </div>
-      <div class="cached-note" id="activity-cached-note" hidden>Offline — showing cached activity from this device.</div>
-      <div class="activity-list" id="activity-list"></div>
+      <div class="result-summary">
+        <span id="activity-results" role="status"></span>
+        <span id="activity-last-refresh"></span>
+      </div>
+      <div id="activity-list"></div>
+      <button type="button" class="text-button" id="activity-more" hidden>Show more activity</button>
     </section>
 
-    <!-- ===================== View: Catalog ===================== -->
-    <section class="view" id="view-catalog">
+    <!-- Supplies -->
+    <section class="view" id="view-catalog" aria-labelledby="catalog-heading">
+      <div class="page-heading">
+        <h1 id="catalog-heading">Supplies</h1>
+        <div class="page-tools">
+          <span id="catalog-sync" role="status"></span>
+          <button type="button" id="catalog-refresh" class="icon-btn" aria-label="Refresh" title="Refresh catalog"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button>
+        </div>
+      </div>
       <div class="catalog-search-row">
-        <div class="catalog-search-wrap">
-          <img class="svg-icon catalog-search-icon" src="icons/ui/search.svg" alt="">
-          <input type="text" id="catalog-search" class="catalog-search-input" placeholder="Search items, category, location…" autocomplete="off">
-          <button class="catalog-search-clear" id="catalog-search-clear" aria-label="Clear search" style="display:none;"><img class="svg-icon" src="icons/ui/close.svg" alt=""></button>
+        <div class="search-field">
+          <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+          <input type="search" id="catalog-search" aria-label="Search supplies by name, code, category or location" placeholder="Search supplies" autocomplete="off">
+          <button type="button" id="catalog-search-clear" aria-label="Clear search" style="display:none"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
         </div>
-        <select id="catalog-sort" class="catalog-sort-select">
-          <option value="default">Sort: Default</option>
-          <option value="name">Sort: Name (A–Z)</option>
-          <option value="category">Sort: Category</option>
-          <option value="location">Sort: Location</option>
-        </select>
+        <div class="sort-field">
+          <svg class="icon" aria-hidden="true"><use href="#i-sort"/></svg>
+          <select id="catalog-sort" aria-label="Sort supplies">
+            <option value="default">Default order</option>
+            <option value="name">Name (A–Z)</option>
+            <option value="category">Category</option>
+            <option value="location">Location</option>
+          </select>
+        </div>
+        <div class="segmented view-toggle" role="group" aria-label="Display supplies">
+          <button type="button" class="icon-btn active" id="format-grid-btn" title="Grid view" aria-label="Grid view" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="#i-grid"/></svg></button>
+          <button type="button" class="icon-btn" id="format-list-btn" title="List view" aria-label="List view" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-list"/></svg></button>
+        </div>
       </div>
-      <div class="category-chip-row" id="category-chip-row"></div>
+      <div class="catalog-filters">
+        <div class="category-chip-row" id="category-chip-row" role="group" aria-label="Supply category"></div>
+        <button type="button" class="category-more" id="all-categories" aria-label="Show all categories" aria-controls="category-chip-row" aria-expanded="false" hidden><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></button>
+      </div>
       <div class="catalog-toolbar">
-        <div class="view-toggle">
-          <button class="icon-btn active" id="format-grid-btn" title="Grid view" aria-label="Grid view" aria-pressed="true"><img class="svg-icon" src="icons/ui/grid.svg" alt=""></button>
-          <button class="icon-btn" id="format-list-btn" title="List view" aria-label="List view" aria-pressed="false"><img class="svg-icon" src="icons/ui/list.svg" alt=""></button>
-        </div>
-        <div id="catalog-result-count" style="font-size:11px;color:var(--text-dim);">Tap an item to add it to your cart</div>
-      </div>
-      <div class="catalog-sync-row">
-        <span id="catalog-sync" role="status" aria-live="polite"></span>
-        <button type="button" id="catalog-refresh" class="btn-secondary">Refresh</button>
+        <span id="catalog-result-count" role="status">Loading supplies…</span>
+        <button type="button" class="text-button" id="cart-shortcut" hidden>View cart</button>
       </div>
       <div id="catalog-container" class="item-grid"></div>
     </section>
 
-    <!-- ===================== View: Cart ===================== -->
-    <section class="view" id="view-cart">
-      <h2 class="state-title" style="text-align:left;font-size:19px;">Your Cart</h2>
-      <p id="cart-save-status" role="status"></p>
+    <!-- Cart -->
+    <section class="view" id="view-cart" aria-labelledby="cart-heading">
+      <div class="page-heading">
+        <h1 id="cart-heading">Your cart</h1>
+        <button type="button" class="text-button" data-view="catalog"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>Add supplies</button>
+        <button type="button" class="text-button" id="cart-summary-jump" aria-controls="cart-totals">Summary <svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></button>
+      </div>
       <section id="checkout-result-panel" aria-label="Latest checkout" hidden></section>
-      <div class="item-list" id="cart-list"></div><div id="cart-feedback" role="status"></div>
-      <button class="btn-primary" id="cart-checkout-btn" onclick="showView('checkout')" disabled>CHECKOUT</button>
+      <div class="cart-layout">
+        <div class="cart-lines">
+          <div class="item-list" id="cart-list"></div>
+          <div id="cart-feedback" role="status"></div>
+        </div>
+        <aside class="section-surface cart-totals" id="cart-totals" aria-labelledby="cart-summary-heading">
+          <h2 id="cart-summary-heading" tabindex="-1">Summary</h2>
+          <div id="cart-summary"></div>
+          <button type="button" class="btn-primary" id="cart-checkout-btn" disabled>Review checkout <svg class="icon" aria-hidden="true"><use href="#i-right"/></svg></button>
+          <p id="cart-save-status" role="status"></p>
+        </aside>
+      </div>
     </section>
 
-    <!-- ===================== View: Checkout ===================== -->
-    <section class="view" id="view-checkout">
-      <span class="field-label">ID Number</span>
-      <div class="field-static" id="checkout-id-display">Not scanned yet</div>
-
-      <p class="case-hint">Actions are chosen per item. Find borrowed items under My requests &amp; returns.</p>
-
-      <label class="field-label" for="project-select">Project / Department</label>
-      <select id="project-select"></select>
-
-      <label class="field-label" for="committee-input">Committee / Reason</label>
-      <input type="text" class="text-field" id="committee-input" placeholder="Enter committee name" />
-
-      <span class="field-label">Order Summary</span>
-      <table class="summary-table">
-        <thead><tr><th>Product</th><th>Quantity</th></tr></thead>
-        <tbody id="checkout-summary-body"></tbody>
-      </table>
-
-      <button class="btn-primary" id="submit-order-btn">Submit request</button>
-      <button class="btn-secondary" onclick="showView('cart')">Back to Cart</button>
+    <!-- Checkout -->
+    <section class="view" id="view-checkout" aria-labelledby="checkout-heading">
+      <button type="button" class="text-button back-link" data-view="cart"><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg>Back to cart</button>
+      <div class="page-heading"><h1 id="checkout-heading">Checkout</h1></div>
+      <div class="cart-layout">
+        <section class="section-surface checkout-fields">
+          <h2>Request details</h2>
+          <div class="checkout-owner">
+            <svg class="icon" aria-hidden="true"><use href="#i-user"/></svg>
+            <div><strong id="checkout-name"></strong><div id="checkout-id-display"></div></div>
+          </div>
+          <label for="project-select">Project or department</label>
+          <select id="project-select"></select>
+          <label for="committee-input">Committee or reason</label>
+          <input type="text" class="text-field" id="committee-input" placeholder="e.g. Logistics, event setup">
+        </section>
+        <section class="section-surface checkout-review">
+          <h2>Request summary</h2>
+          <table class="summary-table" aria-label="Items in this request">
+            <thead class="visually-hidden"><tr><th scope="col">Item</th><th scope="col">Quantity</th></tr></thead>
+            <tbody id="checkout-summary-body"></tbody>
+          </table>
+          <div class="case-hint" id="checkout-hint"></div>
+          <button type="button" class="btn-primary" id="submit-order-btn">Submit request</button>
+        </section>
+      </div>
     </section>
-
+    </main>
   </div>
-
-  <!-- ===================== Bottom Nav (Catalog / Cart / Checkout) ===================== -->
-  <nav class="bottom-nav" id="bottom-nav">
-    <div class="sidebar-brand">
-      <img class="sidebar-brand-mea" src="brand/mea-logo-lightgray.png" alt="MEA">
-      <img class="sidebar-brand-sus" src="brand/sus-logo-white.png" alt="SUS">
-    </div>
-    <div class="bottom-nav-inner">
-      <div class="nav-btn" data-view="home" role="button" tabindex="0"><span class="nav-emoji"><img class="svg-icon nav-svg-icon" src="icons/ui/home.svg" alt=""></span>Home</div>
-      <div class="nav-btn" data-view="catalog" role="button" tabindex="0"><span class="nav-emoji"><img class="svg-icon nav-svg-icon" src="icons/ui/archive-box.svg" alt=""></span>Catalog</div>
-      <div class="nav-btn" data-view="cart" role="button" tabindex="0"><span class="nav-emoji"><img class="svg-icon nav-svg-icon" src="icons/ui/shopping-basket.svg" alt=""></span>Cart</div>
-      <div class="nav-btn" data-view="checkout" role="button" tabindex="0"><span class="nav-emoji"><img class="svg-icon nav-svg-icon" src="icons/ui/check.svg" alt=""></span>Checkout</div>
-    </div>
-    <div class="sidebar-logout"><a class="sidebar-logout-link">Log out</a><details class="account-menu" hidden><summary aria-label="Google account options"><span class="account-email"></span></summary><div class="account-options"><button type="button" data-account-action="id" aria-label="Use ID-only entry">Use ID-only entry</button><button type="button" data-account-action="google" aria-label="Change Google account">Change Google account</button></div></details></div>
-  </nav>
-
-  <!-- ===================== Bottom Nav (Home / Settings / Help) ===================== -->
-  <nav class="bottom-nav" id="bottom-nav-main">
-    <div class="sidebar-brand">
-      <img class="sidebar-brand-mea" src="brand/mea-logo-lightgray.png" alt="MEA">
-      <img class="sidebar-brand-sus" src="brand/sus-logo-white.png" alt="SUS">
-    </div>
-    <div class="bottom-nav-inner">
-      <div class="nav-btn" data-mainview="home" role="button" tabindex="0"><span class="nav-emoji"><img class="svg-icon nav-svg-icon" src="icons/ui/home.svg" alt=""></span>Home</div>
-      <div class="nav-btn" id="nav-slot-2" data-mainview="settings" role="button" tabindex="0"><span class="nav-emoji"><img class="svg-icon nav-svg-icon" src="icons/ui/cog.svg" alt=""></span>Settings</div>
-      <div class="nav-btn" id="nav-slot-3" data-mainview="help" role="button" tabindex="0"><span class="nav-emoji"><img class="svg-icon nav-svg-icon" src="icons/ui/contact.svg" alt=""></span>Help</div>
-      <div class="nav-btn restricted-dashboard-nav" data-mainview="dashboard" role="button" tabindex="0"><span class="nav-emoji"><img class="svg-icon nav-svg-icon" src="icons/ui/chart-bar.svg" alt=""></span>Dashboard</div>
-      <div class="nav-btn restricted-dashboard-nav" data-mainview="activity-log" role="button" tabindex="0"><span class="nav-emoji"><img class="svg-icon nav-svg-icon" src="icons/ui/list.svg" alt=""></span>Activity</div>
-    </div>
-    <div class="sidebar-logout"><a class="sidebar-logout-link">Log out</a><details class="account-menu" hidden><summary aria-label="Google account options"><span class="account-email"></span></summary><div class="account-options"><button type="button" data-account-action="id" aria-label="Use ID-only entry">Use ID-only entry</button><button type="button" data-account-action="google" aria-label="Change Google account">Change Google account</button></div></details></div>
-  </nav>
 
   <!-- ===================== Install App Banner (mobile only) ===================== -->
   <div class="install-banner" id="install-banner" role="dialog" aria-label="Install app">
@@ -442,18 +506,6 @@
   <!-- ===================== Toast ===================== -->
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <!-- ===================== Contact Modal ===================== -->
-  <div class="modal-backdrop" id="modal-backdrop">
-    <div class="modal-sheet">
-      <h3>Contact</h3>
-      <p>For concerns, reach out to any of the SUS team below.</p>
-
-      <div class="contact-list" id="modal-contact-list"></div>
-
-      <button class="btn-secondary" id="modal-close-btn" style="margin-top:14px;">Close</button>
-    </div>
-  </div>
-
 </div>
 <script src="dashboard-rules.js?v=1"></script>
 <script src="dashboard-model.js?v=1"></script>
@@ -461,12 +513,11 @@
 <script src="cart-model.js?v=44"></script>
 <link rel="stylesheet" href="empty-catalog-game.css">
 <script src="empty-catalog-game.js"></script>
-<script src="inventory.js?v=44"></script>
+<script src="inventory.js?v=47"></script>
 <script src="school-auth.js?v=40"></script>
 <script src="signin-loading.js?v=40"></script>
-<script src="workflow.js?v=44"></script>
-<script src="dashboard.js?v=35"></script>
+<script src="workflow.js?v=47"></script>
+<script src="dashboard.js?v=47"></script>
 <dialog id="workflow-dialog" aria-labelledby="workflow-title"><div class="workflow-sheet"><button type="button" class="sheet-close" aria-label="Close dialog">×</button><div id="workflow-body"></div></div></dialog>
-<button type="button" id="cart-shortcut" class="btn-primary" hidden>View cart</button>
 </body>
 </html>

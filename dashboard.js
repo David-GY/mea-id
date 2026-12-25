@@ -11,26 +11,35 @@
   const DASHBOARD_PREVIEW_POLL_MS = 20000;
   const MAX_BACKOFF_MS = 60000;
 
-  const dashboardState = {
-    data: null,
-    project: '',
-    filter: 'all',
-    activity: [],
-    activityCursor: null,
-    activityTimer: null,
-    previewTimer: null,
-    activityBackoff: ACTIVITY_POLL_MS,
-    activityInFlight: false,
-    lastActivityRefresh: null,
-    dashboardRequestInFlight: false
+  const PAGE_SIZE = 25;
+  const PROJECT_PAGE_SIZE = 6;
+  const $ = id => document.getElementById(id);
+  function initialState() {
+    return {
+      data: null, project: '', filter: 'all',
+      activity: [], activityCursor: null, activityTimer: null, lastActivityRefresh: null,
+      activityBackoff: ACTIVITY_POLL_MS, activityInFlight: false, dashboardRequestInFlight: false,
+      rosterLimit: PAGE_SIZE, activityLimit: PAGE_SIZE, projectLimit: PROJECT_PAGE_SIZE
+    };
+  }
+  const dashboardState = initialState();
+
+  const filters = {
+    all: ['All statuses', () => true],
+    available: ['Needs deployment', member => window.MEADashboardRules.needsDeployment(member)],
+    inventory: ['In inventory', member => member.state === 'INVENTORY'],
+    'with-project': ['With project', member => member.state === 'WITH_PROJECT'],
+    deployed: ['Deployed', member => member.state === 'DEPLOYED'],
+    missing: ['Missing', member => member.state === 'MISSING'],
+    printing: ['Needs printing', member => member.state === 'NEEDS_PRINTING'],
+    'not-required': ['Not required', member => member.state === 'NOT_REQUIRED'],
+    unknown: ['Unknown', member => member.state === 'UNKNOWN'],
+    flagged: ['Data issues', member => member.dataIssues.length || member.warnings.length]
   };
 
-  const FILTERS = [
-    ['all', 'All members'],
-    ['inventory', 'In Inventory'],
-    ['with-project', 'With Project'],
-    ['deployed', 'Deployed']
-  ];
+  function icon(name) {
+    return `<svg class="icon" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+  }
 
   function escapeHtml(value) {
     return String(value == null ? '' : value)
@@ -75,8 +84,9 @@
   }
 
   function canReadDashboard() {
-    const level = actor().level;
-    return level === 'ADMIN' || level === 'DASHBOARD';
+    const login = getLogin();
+    if (typeof window.canOpenDashboard === 'function') return window.canOpenDashboard(login);
+    return login?.accountKind !== 'GUEST' && ['ADMIN','DASHBOARD'].includes(actor().level);
   }
 
   let activeContext = '', contextRevision = 0;
@@ -86,13 +96,19 @@
     return (hash >>> 0).toString(36);
   }
   function resetContext() {
-    activeContext = contextKey(); contextRevision++;
-    clearTimeout(dashboardState.activityTimer); clearTimeout(dashboardState.previewTimer);
-    dashboardState.data = null; dashboardState.activity = []; dashboardState.activityCursor = null;
-    dashboardState.project = ''; dashboardState.filter = 'all';
-    dashboardState.dashboardRequestInFlight = false; dashboardState.activityInFlight = false;
-    dashboardState.activityBackoff = ACTIVITY_POLL_MS;
-    for (const id of ['dashboard-summary-cards','dashboard-readiness-list','dashboard-roster','dashboard-activity-preview','activity-list']) document.getElementById(id)?.replaceChildren();
+    activeContext = contextKey();
+    contextRevision++;
+    clearTimeout(dashboardState.activityTimer);
+    Object.assign(dashboardState, initialState());
+    for (const id of ['dashboard-summary-cards','dashboard-additional','dashboard-readiness-list','dashboard-roster-list',
+      'dashboard-activity-preview','activity-list','dashboard-project-select']) $(id)?.replaceChildren();
+    for (const id of ['roster-search','activity-search']) if ($(id)) $(id).value = '';
+    for (const id of ['roster-results','activity-results','dashboard-connection-state','activity-connection-state',
+      'activity-last-refresh','dashboard-project-count']) if ($(id)) $(id).textContent = '';
+    for (const id of ['dashboard-error','activity-error','activity-cached-note','dashboard-preview-note']) showAlert(id, '');
+    for (const id of ['dashboard-roster-more','dashboard-projects-more','activity-more']) if ($(id)) $(id).hidden = true;
+    setBusy('dashboard',false);
+    setBusy('activity',false);
     setLoading(false);
   }
   function syncContext() { if (activeContext !== contextKey()) resetContext(); return activeContext + ':' + contextRevision; }
@@ -104,9 +120,20 @@
   function cacheWrite(key, value) {
     try { localStorage.setItem(key + ':v2:' + contextKey(), JSON.stringify(value)); } catch (_) {}
   }
-  function clearDenied() {
+  function clearDenied(message) {
     try { for (const key of [DASHBOARD_CACHE_KEY, ACTIVITY_CACHE_KEY]) localStorage.removeItem(key + ':v2:' + contextKey()); } catch (_) {}
     resetContext();
+    for (const view of ['dashboard','activity']) {
+      setConnection(view+'-connection-state','Access denied','error');
+      showAlert(view+'-error',message);
+    }
+  }
+
+  function setBusy(prefix, busy) {
+    const button = $(prefix+'-refresh-btn');
+    if (!button) return;
+    button.setAttribute?.('aria-busy', String(busy));
+    button.setAttribute?.('aria-disabled', String(busy));
   }
 
   function setConnection(target, text, tone) {
@@ -117,8 +144,8 @@
   }
 
   function showAlert(id, message) {
-    const el = document.getElementById(id);
-    if (!el) return;
+    const el = $(id);
+    if (!el || el.textContent === message && el.hidden === !message) return;
     el.hidden = !message;
     el.textContent = message || '';
   }
@@ -143,7 +170,7 @@
     if (!url) throw new Error('ID Tracker Apps Script URL is not configured.');
     const opts = options || {};
     const query = buildQuery(action, opts.query);
-    const init = { method: opts.method || 'GET', signal: typeof AbortSignal !== 'undefined' ? AbortSignal.timeout(30000) : undefined };
+    const init = { method: opts.method || 'GET', signal: globalThis.AbortSignal?.timeout?.(30000) };
     if (opts.body) {
       init.headers = { 'Content-Type': 'text/plain;charset=utf-8' };
       init.body = JSON.stringify(Object.assign({}, opts.body, { token: getTrackerToken() || undefined }));
@@ -152,7 +179,7 @@
     const text = await response.text();
     let json;
     try { json = JSON.parse(text); } catch (e) { throw new Error('Apps Script returned an unexpected response.'); }
-    if (!response.ok || !json || json.ok === false) { const error = new Error((json && json.error) || ('Request failed (' + response.status + ').')); error.authorization = response.status === 401 || response.status === 403 || /unauthoriz|permission|forbidden|actor ID/i.test(error.message); throw error; }
+    if (!response.ok || !json || json.ok === false) { const error = new Error((json && json.error) || ('Request failed (' + response.status + ').')); error.authorization = response.status === 401 || response.status === 403 || /^(FORBIDDEN|UNAUTHORIZED|PERMISSION_DENIED|ACCESS_DENIED|INVALID_ACTOR)$/i.test(json?.code || '') || /unauthoriz|permission|forbidden|actor ID/i.test(error.message); throw error; }
     return json;
   }
 
@@ -160,43 +187,49 @@
     return Model.normalizeResponse(json && (json.data || json.dashboard || json));
   }
 
-  async function loadDashboard(options) {
+  const shortTime = time => new Date(time).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'});
+  const dateTime = time => new Date(time).toLocaleString([], {month:'short',day:'numeric',year:'numeric',hour:'2-digit',minute:'2-digit'});
+
+  async function loadDashboard() {
     const context = syncContext();
     if (!canReadDashboard()) {
-      showAlert('dashboard-error', 'Dashboard access is restricted to Admin and Dashboard users.');
+      clearDenied('Only Dashboard and Admin accounts can view ID records.');
       return;
     }
     if (dashboardState.dashboardRequestInFlight) return;
     dashboardState.dashboardRequestInFlight = true;
-    const useCache = options && options.useCache;
+    setBusy('dashboard',true);
     if (!dashboardState.data) setLoading(true);
     setConnection('dashboard-connection-state', navigator.onLine ? 'Refreshing…' : 'Offline', navigator.onLine ? 'pending' : 'offline');
     showAlert('dashboard-error', '');
-
     try {
       if (!navigator.onLine) throw new Error('offline');
       const json = await request('dashboardData');
       if (!contextValid(context) || !canReadDashboard()) return;
       dashboardState.data = normalizePayload(json);
       cacheWrite(DASHBOARD_CACHE_KEY, { data: dashboardState.data, cachedAt: Date.now() });
-      setConnection('dashboard-connection-state', 'Live · ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), 'online');
+      setConnection('dashboard-connection-state', 'Updated ' + shortTime(Date.now()), 'online');
       renderDashboard();
     } catch (error) {
       if (!contextValid(context) || !canReadDashboard()) return;
-      if (error.authorization) { clearDenied(); showAlert('dashboard-error', error.message); return; }
+      if (error.authorization) return clearDenied(error.message);
       const cached = cacheRead(DASHBOARD_CACHE_KEY);
-      if (cached && cached.data) {
-        dashboardState.data = Model.normalizeResponse(cached.data);
-        setConnection('dashboard-connection-state', 'Cached · ' + new Date(cached.cachedAt || Date.now()).toLocaleDateString(), 'offline');
-        showAlert('dashboard-error', error.message === 'offline' ? 'Offline — showing the last saved dashboard snapshot.' : 'Could not refresh dashboard — showing the last saved snapshot. ' + error.message);
+      const reason = error.message === 'offline' ? 'You’re offline.' : 'Couldn’t refresh ID records. ' + error.message;
+      if (cached?.data || dashboardState.data) {
+        if (!dashboardState.data) dashboardState.data = Model.normalizeResponse(cached.data);
+        setConnection('dashboard-connection-state', 'Saved copy', 'offline');
+        showAlert('dashboard-error', reason + ' Showing the last update' + (cached?.cachedAt ? ' from ' + dateTime(cached.cachedAt) : '') + '.');
         renderDashboard();
       } else {
         setConnection('dashboard-connection-state', 'Unavailable', 'error');
-        showAlert('dashboard-error', error.message === 'offline' ? 'You are offline and no dashboard snapshot is cached on this device yet.' : error.message);
-        setLoading(false);
+        showAlert('dashboard-error', reason + ' No saved copy is available. Try refreshing again.');
       }
     } finally {
-      if (contextValid(context)) { dashboardState.dashboardRequestInFlight = false; setLoading(false); }
+      if (contextValid(context)) {
+        dashboardState.dashboardRequestInFlight = false;
+        setLoading(false);
+        setBusy('dashboard',false);
+      }
     }
   }
 
@@ -207,7 +240,6 @@
     renderSummaryCards(data);
     renderReadiness(data);
     renderProjectOptions(data);
-    renderFilters();
     renderRoster();
     renderActivityPreview();
   }
@@ -215,250 +247,366 @@
   function renderSummaryCards(data) {
     const totals = Model.totals(data.members);
     const cards = [
-      ['totalRegistered', 'Total registered MEAns', 'chart-bar.svg'],
-      ['inventory', 'IDs in Inventory', 'archive-box.svg'],
-      ['withProject', 'IDs With Project', 'folder.svg'],
-      ['deployed', 'IDs Deployed', 'check.svg']
+      ['totalRegistered', 'Members', 'group', 'all'],
+      ['inventory', 'In inventory', 'box', 'inventory'],
+      ['withProject', 'With project', 'folder', 'with-project'],
+      ['deployed', 'Deployed', 'done', 'deployed']
     ];
-    const container = document.getElementById('dashboard-summary-cards');
-    if (!container) return;
-    container.innerHTML = cards.map(([key, label, icon]) => `
-      <div class="dashboard-metric-card" role="group" aria-label="${escapeAttr(label)}: ${totals[key]}">
-        <span class="metric-icon"><img class="svg-icon" src="icons/ui/${icon}" alt=""></span>
-        <span class="metric-value">${totals[key]}</span>
-        <span class="metric-label">${escapeHtml(label)}</span>
-      </div>`).join('');
+    const additional = $('dashboard-additional');
+    if (additional) {
+      const statuses = ['missing','printing','not-required','unknown'].map(filter => {
+        const [label,matches] = filters[filter];
+        const count = data.members.filter(matches).length;
+        return count ? `<button type="button" class="text-button" data-roster="${filter}" aria-controls="dashboard-roster-panel">${label} <b>${count}</b></button>` : '';
+      }).join('');
+      additional.hidden = !statuses;
+      additional.innerHTML = statuses;
+    }
+    $('dashboard-summary-cards').innerHTML = cards.map(([key, label, symbol, filter]) => `
+      <button type="button" class="dashboard-metric" data-roster="${filter}" aria-controls="dashboard-roster-panel">
+        <span class="metric-icon">${icon(symbol)}</span>
+        <span class="metric-value">${totals[key]}</span><span class="metric-label">${label}</span>
+        ${icon('chevron')}
+      </button>`).join('');
   }
 
   function renderReadiness(data) {
-    const list = document.getElementById('dashboard-readiness-list');
-    if (!list) return;
     const matrix = Model.readinessMatrix(data.members, data.projects);
-    const note = document.getElementById('readiness-formula-note');
-    if (note) note.textContent = 'Deployed ÷ required IDs · blockers turn red';
+    const list = $('dashboard-readiness-list');
+    const count = $('dashboard-project-count');
+    if (count) count.textContent = matrix.length + (matrix.length === 1 ? ' project' : ' projects');
+    if ($('dashboard-projects-more')) $('dashboard-projects-more').hidden = matrix.length <= dashboardState.projectLimit;
     if (!matrix.length) {
-      list.innerHTML = '<div class="dashboard-empty">No project columns were found in MAIN.</div>';
+      list.innerHTML = '<p class="dashboard-empty">No projects have members assigned yet.</p>';
       return;
     }
-    list.innerHTML = matrix.map(project => `
-      <div class="readiness-row">
-        <span class="traffic-light ${project.status}" aria-label="${project.status} status"></span>
-        <span class="readiness-main"><strong>${escapeHtml(project.project)}</strong><span>${project.totalAssigned} assigned · ${project.membersRequiringIds} require IDs</span></span>
-        <span class="readiness-stats"><b>${project.readiness}%</b><span>${project.idsDeployed}/${project.membersRequiringIds} deployed</span></span>
-      </div>`).join('');
+    list.innerHTML = matrix.slice(0,dashboardState.projectLimit).map(project => {
+      const issues = [
+        project.idsMissing && project.idsMissing + ' unavailable',
+        project.blockers && project.blockers + (project.blockers === 1 ? ' record flagged' : ' records flagged')
+      ].filter(Boolean);
+      const status = issues.length ? issues.join(' · ') : !project.membersRequiringIds ? 'No IDs required' :
+        project.status === 'green' ? 'Ready' : 'In progress';
+      return `<button type="button" class="readiness-row readiness-${project.status}" data-project="${escapeAttr(project.project)}" aria-controls="dashboard-roster-panel">
+        <span class="readiness-name">${escapeHtml(project.project)}</span>
+        <span class="readiness-value">${project.readiness}%</span>
+        <progress max="100" value="${project.readiness}" aria-hidden="true"></progress>
+        <span class="readiness-tally">${project.membersRequiringIds ? project.idsDeployed + ' of ' + project.membersRequiringIds + ' deployed' : project.totalAssigned + ' assigned'}</span>
+        <span class="readiness-status">${status}</span>${icon('chevron')}
+      </button>`;
+    }).join('');
   }
 
   function renderProjectOptions(data) {
-    const select = document.getElementById('dashboard-project-select');
-    if (!select) return;
-    const current = dashboardState.project;
-    select.innerHTML = '<option value="">Select a project</option>' + data.projects.map(project => `<option value="${escapeAttr(project)}">${escapeHtml(project)}</option>`).join('');
-    select.value = data.projects.includes(current) ? current : '';
-  }
-
-  function renderFilters() {
-    const row = document.getElementById('dashboard-roster-filters');
-    if (!row) return;
-    row.innerHTML = FILTERS.map(([value, label]) => `<button type="button" class="filter-chip${dashboardState.filter === value ? ' active' : ''}" data-planner-filter="${value}">${escapeHtml(label)}</button>`).join('');
-    row.querySelectorAll('[data-planner-filter]').forEach(button => button.addEventListener('click', () => {
-      dashboardState.filter = button.dataset.plannerFilter;
-      renderFilters();
-      renderRoster();
-    }));
-  }
-
-  function matchesFilter(member) {
-    switch (dashboardState.filter) {
-      case 'inventory': return member.state === 'INVENTORY';
-      case 'with-project': return member.state === 'WITH_PROJECT';
-      case 'deployed': return member.state === 'DEPLOYED';
-      default: return true;
-    }
+    const project = $('dashboard-project-select');
+    project.innerHTML = '<option value="">All projects</option>' + data.projects.map(name =>
+      `<option value="${escapeAttr(name)}">${escapeHtml(name)}</option>`).join('');
+    if (!data.projects.includes(dashboardState.project)) dashboardState.project = '';
+    project.value = dashboardState.project;
+    const state = $('dashboard-state-select');
+    if (!state) return;
+    state.innerHTML = Object.entries(filters).map(([key,[label]]) =>
+      `<option value="${key}">${label}</option>`).join('');
+    state.value = dashboardState.filter;
   }
 
   function stateLabel(state) {
     return ({
-      INVENTORY: 'Inventory', WITH_PROJECT: 'With Project', DEPLOYED: 'Deployed',
-      MISSING: 'Missing', NEEDS_PRINTING: 'Needs Printing', NOT_REQUIRED: 'Missing', UNKNOWN: 'Unknown'
+      INVENTORY:'In inventory', WITH_PROJECT:'With project', DEPLOYED:'Deployed',
+      MISSING:'Missing', NEEDS_PRINTING:'Needs printing', NOT_REQUIRED:'Not required', UNKNOWN:'Unknown'
     })[state] || state;
   }
 
+  function matchesTerms(text, query) {
+    const candidate = text.toLowerCase();
+    return query.toLowerCase().split(/\s+/).every(term => candidate.includes(term));
+  }
+
   function renderRoster() {
-    const list = document.getElementById('dashboard-roster-list');
-    if (!list || !dashboardState.data) return;
-    const project = dashboardState.project;
-    if (!project) {
-      list.innerHTML = '<div class="dashboard-empty">Select a project to see its sheet-backed roster.</div>';
-      return;
-    }
-    const members = dashboardState.data.members.filter(member => member.projects.includes(project) && matchesFilter(member));
-    if (!members.length) {
-      list.innerHTML = `<div class="dashboard-empty">No members match “${escapeHtml(FILTERS.find(item => item[0] === dashboardState.filter)[1])}”.</div>`;
-      return;
-    }
-    list.innerHTML = members.map(member => `<div class="planner-member-row">
-        <div class="planner-member-main"><div class="planner-name"><strong>${escapeHtml(member.fullName || 'Unnamed member')}</strong>${member.nickname ? `<span class="nickname">“${escapeHtml(member.nickname)}”</span>` : ''}</div><div class="planner-meta">${escapeHtml(member.idNumber || 'No ID')} · ${escapeHtml(member.department || 'Department not set')}</div></div>
-        <div class="planner-status"><span class="state-pill state-${member.state.toLowerCase()}">${escapeHtml(stateLabel(member.state))}</span></div>
-      </div>`).join('');
-  }
-
-  function focusRoster(filter) {
     if (!dashboardState.data) return;
-    const project = dashboardState.project || dashboardState.data.projects[0] || '';
-    dashboardState.project = project;
-    dashboardState.filter = filter || 'all';
-    renderProjectOptions(dashboardState.data);
-    renderFilters();
-    renderRoster();
-    const panel = document.getElementById('dashboard-roster-panel');
-    if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    const {project,filter,rosterLimit,data} = dashboardState;
+    const search = $('roster-search')?.value.trim() || '';
+    const members = data.members.filter(member =>
+      (!project || member.projects.includes(project)) && filters[filter][1](member) &&
+      (!search || matchesTerms([member.fullName,member.nickname,member.idNumber,member.department].join(' '), search))
+    );
+    if ($('roster-clear')) $('roster-clear').hidden = !project && filter === 'all' && !search;
+    if ($('roster-results')) $('roster-results').textContent = showing(members.length,rosterLimit,'member') +
+      (filter === 'available' ? ' · Required IDs in inventory or with a project' : '');
+    if ($('dashboard-roster-more')) $('dashboard-roster-more').hidden = members.length <= rosterLimit;
+    const list = $('dashboard-roster-list');
+    if (!members.length) {
+      list.innerHTML = `<p class="dashboard-empty">${data.members.length ? 'No members match these filters.' : 'No member records to display.'}</p>`;
+      return;
+    }
+    list.innerHTML = members.slice(0,rosterLimit).map(member => {
+      const identity = [member.idNumber || 'No ID number', member.department].filter(Boolean).join(' · ');
+      const issues = Array.from(new Set([...member.warnings,...member.dataIssues]));
+      return `<div class="roster-row" tabindex="-1">
+        <div class="roster-member"><strong>${escapeHtml(member.fullName || 'Name missing')}</strong>
+          ${member.nickname ? ` <span>“${escapeHtml(member.nickname)}”</span>` : ''}<small>${escapeHtml(identity)}</small>
+        </div>
+        <span class="roster-projects">${escapeHtml(member.projects.join(', ') || 'No project')}</span>
+        <span class="state-pill state-${member.state.toLowerCase()}">${escapeHtml(stateLabel(member.state))}</span>
+        ${issues.length ? `<small class="roster-warning">${icon('warn')}${escapeHtml(issues.join(' · '))}</small>` : ''}
+      </div>`;
+    }).join('');
   }
 
-  function formatEvent(event) {
-    const action = event.actionType || event.action || 'Activity';
-    const target = event.targetName || event.targetId || 'record';
-    const detail = event.details || event.result || '';
+  function showing(total,limit,noun) {
+    return (total > limit ? 'Showing ' + limit + ' of ' : '') + total + ' ' + noun + (total === 1 ? '' : 's');
+  }
+
+  function focusRoster(filter = 'all',project = '',search = false) {
+    if (!dashboardState.data) return;
+    dashboardState.filter = filter;
+    dashboardState.project = project;
+    dashboardState.rosterLimit = PAGE_SIZE;
+    $('dashboard-project-select').value = project;
+    if ($('dashboard-state-select')) $('dashboard-state-select').value = filter;
+    if ($('roster-search')) $('roster-search').value = '';
+    renderRoster();
+    $(search ? 'roster-search' : 'roster-heading')?.focus({preventScroll:true});
+    $('dashboard-roster-panel').scrollIntoView({block:'start'});
+  }
+
+  function moveLabel(value) {
+    return String(value || '').split(',').filter(Boolean).map(key => {
+      const state = Model.canonicalState(key);
+      return state === 'UNKNOWN' && key !== 'UNKNOWN' ? key : stateLabel(state);
+    }).join(', ');
+  }
+
+  function activityLabel(event) {
+    const action = event.actionType || event.action;
+    return ({TRACKER_MOVE:'ID move',BATCH_MOVE:'Batch move'})[action] || action || 'ID activity';
+  }
+
+  function activityTarget(event) {
+    return [event.targetName, event.targetId, event.project].filter(Boolean).join(' · ');
+  }
+
+  function formatEvent(event, compact = false) {
     const when = event.serverTimestamp || event.timestamp;
-    return `<div class="activity-row"><div class="activity-dot"></div><div class="activity-main"><strong>${escapeHtml(action)}</strong><span>${escapeHtml(target)}${event.project ? ' · ' + escapeHtml(event.project) : ''}</span>${detail ? `<small>${escapeHtml(detail)}</small>` : ''}</div><div class="activity-side"><span>${escapeHtml(event.actorName || event.actorId || 'System')}</span><time datetime="${escapeAttr(when || '')}">${escapeHtml(when ? new Date(when).toLocaleString() : '—')}</time></div></div>`;
+    const valid = Number.isFinite(Date.parse(when));
+    const today = valid && new Date(when).toDateString() === new Date().toDateString();
+    const timestamp = !valid ? when || 'Time unknown' : (compact && today ? shortTime(when) : dateTime(when));
+    const action = activityLabel(event);
+    const target = compact ? event.targetName || event.targetId : activityTarget(event);
+    const previous = moveLabel(event.previousState), next = moveLabel(event.newState);
+    const movement = [previous,next].filter(Boolean).join(' → ');
+    const successful = String(event.result).toUpperCase() === 'SUCCESS';
+    const detail = /^(Legacy tracker move|Tracker move|Atomic batch move)$/i.test(event.details) ? '' : event.details;
+    const actor = event.actorName || event.actorId || 'System';
+    return `<div class="activity-row" tabindex="-1">
+      <div class="activity-symbol">${icon('id')}</div>
+      <div class="activity-main">
+        <strong>${escapeHtml(target || action)}</strong>
+        <span>${escapeHtml(movement || action)}</span>
+        ${event.result && !successful ? `<span class="activity-issue">${escapeHtml(event.result)}</span>` : ''}
+        ${!compact && detail ? `<small>${escapeHtml(detail)}</small>` : ''}
+      </div>
+      <div class="activity-side">
+        <time${valid ? ' datetime="' + new Date(when).toISOString() + '"' : ''}>${escapeHtml(timestamp)}</time>
+        ${compact ? '' : `<span>${escapeHtml(action)} by ${escapeHtml(actor)}</span>`}
+      </div>
+    </div>`;
+  }
+
+  function emptyActivity() {
+    return dashboardState.lastActivityRefresh ? 'No activity recorded yet.' : dashboardState.activityInFlight ? 'Loading activity…' : 'No activity available.';
   }
 
   function renderActivityPreview() {
-    const container = document.getElementById('dashboard-activity-preview');
-    if (!container) return;
-    container.innerHTML = dashboardState.activity.length ? dashboardState.activity.slice(0, 5).map(formatEvent).join('') : '<div class="dashboard-empty">No activity recorded yet.</div>';
+    const events = dashboardState.activity.slice(0,5);
+    $('dashboard-activity-preview').innerHTML = events.length ? events.map(event => formatEvent(event,true)).join('') :
+      `<p class="dashboard-empty">${emptyActivity()}</p>`;
   }
 
   function renderActivityLog() {
-    const container = document.getElementById('activity-list');
-    if (!container) return;
-    container.innerHTML = dashboardState.activity.length ? dashboardState.activity.map(formatEvent).join('') : '<div class="dashboard-empty">No activity recorded yet.</div>';
-  }
-
-  function setActivityConnection(text, tone) { setConnection('activity-connection-state', text, tone); }
-
-  async function pollActivity(force) {
-    const context = syncContext();
-    if (!canReadDashboard() || dashboardState.activityInFlight || !navigator.onLine) {
-      if (!navigator.onLine) setActivityConnection('Offline', 'offline');
-      return;
-    }
-    dashboardState.activityInFlight = true;
-    try {
-      const json = await request('activity', { query: { cursor: dashboardState.activityCursor || '' } });
-      if (!contextValid(context) || !canReadDashboard()) return;
-      const events = Array.isArray(json.events) ? json.events : [];
-      dashboardState.activity = Model.mergeActivity(dashboardState.activity, events);
-      dashboardState.activityCursor = json.nextCursor || json.cursor || (dashboardState.activity[0] && dashboardState.activity[0].eventId) || dashboardState.activityCursor;
-      dashboardState.lastActivityRefresh = Date.now();
-      cacheWrite(ACTIVITY_CACHE_KEY, { events: dashboardState.activity, cursor: dashboardState.activityCursor, cachedAt: Date.now() });
-      setActivityConnection('Live · ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), 'online');
-      const refresh = document.getElementById('activity-last-refresh');
-      if (refresh) refresh.textContent = 'Last successful refresh ' + new Date().toLocaleTimeString();
-      const note = document.getElementById('activity-cached-note');
-      if (note) note.hidden = true;
-      showAlert('activity-error', '');
-      renderActivityPreview();
-      renderActivityLog();
-      dashboardState.activityBackoff = ACTIVITY_POLL_MS;
-    } catch (error) {
-      if (!contextValid(context) || !canReadDashboard()) return;
-      if (error.authorization) { clearDenied(); showAlert('activity-error',error.message); return; }
-      const cached = cacheRead(ACTIVITY_CACHE_KEY);
-      if (!dashboardState.activity.length && cached && cached.events) {
-        dashboardState.activity = Model.mergeActivity([], cached.events);
-        dashboardState.activityCursor = cached.cursor || null;
-        const note = document.getElementById('activity-cached-note');
-        if (note) note.hidden = false;
-        renderActivityPreview();
-        renderActivityLog();
-      }
-      setActivityConnection('Retrying…', 'error');
-      showAlert('activity-error', 'Live activity refresh failed. Retrying with backoff. ' + error.message);
-      dashboardState.activityBackoff = Math.min(MAX_BACKOFF_MS, Math.max(ACTIVITY_POLL_MS, dashboardState.activityBackoff * 2));
-    } finally {
-      if (contextValid(context)) { dashboardState.activityInFlight = false; scheduleActivityPoll(activityViewVisible() ? dashboardState.activityBackoff : DASHBOARD_PREVIEW_POLL_MS); }
-    }
-  }
-
-  function scheduleActivityPoll(delay) {
-    clearTimeout(dashboardState.activityTimer);
-    if (document.hidden || !canReadDashboard()) return;
-    dashboardState.activityTimer = setTimeout(() => {
-      if (document.hidden) return;
-      pollActivity(false);
-    }, delay || ACTIVITY_POLL_MS);
+    const {activity,activityLimit} = dashboardState;
+    const terms = $('activity-search')?.value.trim() || '';
+    const events = terms ? activity.filter(e => matchesTerms([activityTarget(e),activityLabel(e),e.actorName,e.actorId,
+      moveLabel(e.previousState),moveLabel(e.newState),e.result,e.details].join(' '),terms)) : activity;
+    if ($('activity-results')) $('activity-results').textContent = showing(events.length,activityLimit,'event');
+    if ($('activity-more')) $('activity-more').hidden = events.length <= activityLimit;
+    $('activity-list').innerHTML = events.length ? events.slice(0,activityLimit).map(event => formatEvent(event)).join('') :
+      `<p class="dashboard-empty">${activity.length ? 'No events match your search.' : emptyActivity()}</p>`;
   }
 
   function activityViewVisible() {
-    const view = document.getElementById('view-activity-log');
-    return !!(view && view.classList.contains('active'));
+    return $('view-activity-log')?.classList.contains('active');
   }
 
-  function schedulePreviewPoll() {
-    clearTimeout(dashboardState.previewTimer);
-    if (document.hidden || !canReadDashboard()) return;
-    dashboardState.previewTimer = setTimeout(() => {
-      if (!document.hidden && dashboardState.data) pollActivity(false);
-      schedulePreviewPoll();
-    }, DASHBOARD_PREVIEW_POLL_MS);
+  function dashboardVisible() {
+    return activityViewVisible() || $('view-dashboard')?.classList.contains('active');
   }
 
-  function guardView(view) {
-    syncContext();
-    if (!canReadDashboard()) {
-      if (window.showToast) window.showToast('Dashboard access is restricted.', true);
-      if (window.showView) window.showView('home');
-      return false;
+  function restoreActivity() {
+    if (dashboardState.lastActivityRefresh || dashboardState.activity.length) return;
+    const cached = cacheRead(ACTIVITY_CACHE_KEY);
+    if (!Array.isArray(cached?.events)) return;
+    dashboardState.activity = Model.mergeActivity([],cached.events);
+    dashboardState.activityCursor = cached.cursor || null;
+    dashboardState.lastActivityRefresh = cached.cachedAt || null;
+    const note = 'Showing saved activity' + (cached.cachedAt ? ' from ' + dateTime(cached.cachedAt) : '') + '.';
+    showAlert('activity-cached-note',note);
+    showAlert('dashboard-preview-note',note);
+  }
+
+  function indicateOffline() {
+    clearTimeout(dashboardState.activityTimer);
+    setConnection('dashboard-connection-state','Offline','offline');
+    setConnection('activity-connection-state','Offline','offline');
+    const time = dashboardState.lastActivityRefresh;
+    const note = time ? 'Last updated ' + dateTime(time) : 'No saved activity on this device.';
+    showAlert('activity-cached-note',note);
+    showAlert('dashboard-preview-note','Offline. ' + note);
+  }
+
+  async function pollActivity(manual = false) {
+    const context = syncContext();
+    if (!canReadDashboard() || dashboardState.activityInFlight) return;
+    restoreActivity();
+    if (!navigator.onLine) {
+      indicateOffline();
+      renderActivityPreview();
+      renderActivityLog();
+      return;
     }
-    if (view === 'activity-log') {
-      const cached = cacheRead(ACTIVITY_CACHE_KEY);
-      if (!dashboardState.activity.length && cached && cached.events) {
-        dashboardState.activity = Model.mergeActivity([], cached.events);
-        dashboardState.activityCursor = cached.cursor || null;
-        const note = document.getElementById('activity-cached-note');
-        if (note) note.hidden = false;
-        renderActivityLog();
+    dashboardState.activityInFlight = true;
+    let more = false;
+    if (manual || !dashboardState.lastActivityRefresh) {
+      setBusy('activity',true);
+      setConnection('activity-connection-state','Refreshing…','pending');
+    }
+    if (!dashboardState.activity.length && !dashboardState.lastActivityRefresh) {
+      renderActivityPreview();
+      renderActivityLog();
+    }
+    try {
+      const cursor = dashboardState.activityCursor || '';
+      const json = await request('activity', {query:{cursor}});
+      if (!contextValid(context) || !canReadDashboard()) return;
+      const events = Array.isArray(json.events) ? json.events : [];
+      const changed = events.length || !dashboardState.lastActivityRefresh;
+      if (changed) {
+        dashboardState.activity = Model.mergeActivity(dashboardState.activity, events);
+        dashboardState.activityCursor = json.nextCursor || json.cursor || dashboardState.activity[0]?.eventId || cursor;
+        cacheWrite(ACTIVITY_CACHE_KEY,{events:dashboardState.activity,cursor:dashboardState.activityCursor,cachedAt:Date.now()});
       }
-      pollActivity(true);
+      // The tracker serves successive batches of up to 250 events in sheet order.
+      more = events.length === 250 && json.nextCursor && json.nextCursor !== cursor;
+      dashboardState.lastActivityRefresh = Date.now();
+      setConnection('activity-connection-state', more ? 'Catching up…' : 'Updated ' + shortTime(Date.now()),'online');
+      if ($('activity-last-refresh')) $('activity-last-refresh').textContent = more ? 'Loading newer activity…' : 'Newest first';
+      showAlert('activity-error','');
+      showAlert('activity-cached-note','');
+      showAlert('dashboard-preview-note',more ? 'Loading newer activity…' : '');
+      if (changed) {
+        renderActivityPreview();
+        if (activityViewVisible()) renderActivityLog();
+      }
+      dashboardState.activityBackoff = ACTIVITY_POLL_MS;
+    } catch (error) {
+      if (!contextValid(context) || !canReadDashboard()) return;
+      if (error.authorization) return clearDenied(error.message);
+      setConnection('activity-connection-state','Retrying…','error');
+      showAlert('activity-error','Couldn’t refresh activity. Retrying automatically. ' + error.message);
+      showAlert('dashboard-preview-note','Couldn’t refresh activity. Retrying automatically.');
+      dashboardState.activityBackoff = Math.min(MAX_BACKOFF_MS,dashboardState.activityBackoff * 2);
+    } finally {
+      if (contextValid(context)) {
+        dashboardState.activityInFlight = false;
+        setBusy('activity',false);
+        if (!dashboardState.lastActivityRefresh) {
+          renderActivityPreview();
+          renderActivityLog();
+        }
+        if (!navigator.onLine) indicateOffline();
+        else scheduleActivityPoll(more);
+      }
     }
-    return true;
+  }
+
+  // The preview and full log share one cursor, one in-flight read and one timer.
+  function scheduleActivityPoll(more) {
+    clearTimeout(dashboardState.activityTimer);
+    if (document.hidden || !dashboardVisible() || !canReadDashboard() || !navigator.onLine) return;
+    const interval = activityViewVisible() ? ACTIVITY_POLL_MS : DASHBOARD_PREVIEW_POLL_MS;
+    dashboardState.activityTimer = setTimeout(() => {
+      if (!document.hidden && dashboardVisible()) pollActivity();
+    }, more ? 750 : Math.max(interval,dashboardState.activityBackoff));
+  }
+
+  function refreshVisible() {
+    clearTimeout(dashboardState.activityTimer);
+    syncContext();
+    if (document.hidden || !dashboardVisible()) return;
+    if (!canReadDashboard()) {
+      resetContext();
+      window.showToast?.('This account cannot view ID records.',true);
+      window.showView?.('home');
+      return;
+    }
+    restoreActivity();
+    if (activityViewVisible()) renderActivityLog();
+    else loadDashboard();
+    pollActivity(true);
+  }
+
+  function showMore(key,step,listId,render) {
+    const start = dashboardState[key];
+    dashboardState[key] += step;
+    render();
+    const first = $(listId).children[start];
+    first?.focus({preventScroll:true});
+    first?.scrollIntoView({block:'nearest'});
   }
 
   function bind() {
-    const dashboardButton = document.getElementById('home-nav-dashboard');
-    if (dashboardButton) dashboardButton.addEventListener('click', () => { if (guardView('dashboard')) showView('dashboard'); });
-    document.querySelectorAll('.restricted-dashboard-nav').forEach(button => button.addEventListener('click', event => {
-      if (!guardView(button.dataset.mainview)) event.preventDefault();
-    }));
-    document.getElementById('dashboard-project-select').addEventListener('change', event => {
-      dashboardState.project = event.target.value;
-      renderRoster();
+    $('dashboard-content')?.addEventListener('click',event => {
+      const item = event.target.closest('[data-roster]');
+      if (item) focusRoster(item.dataset.roster);
     });
-    document.getElementById('dashboard-refresh-btn').addEventListener('click', () => loadDashboard());
-    document.getElementById('activity-refresh-btn').addEventListener('click', () => pollActivity(true));
-    document.getElementById('view-all-activity-btn').addEventListener('click', () => { if (guardView('activity-log')) showView('activity-log'); });
-    document.addEventListener('mea:viewchange', event => {
-      const view = event.detail && event.detail.view;
-      syncContext();
-      if (view === 'dashboard' && guardView(view)) { loadDashboard(); schedulePreviewPoll(); }
-      if (view === 'activity-log' && guardView(view)) renderActivityLog();
-      if (view !== 'activity-log') clearTimeout(dashboardState.activityTimer);
+    $('dashboard-readiness-list')?.addEventListener('click',event => {
+      const item = event.target.closest('[data-project]');
+      if (item) focusRoster('all',item.dataset.project);
     });
-    document.addEventListener('visibilitychange', () => {
-      if (document.hidden) { clearTimeout(dashboardState.activityTimer); clearTimeout(dashboardState.previewTimer); return; }
-      if (canReadDashboard()) { loadDashboard(); pollActivity(true); schedulePreviewPoll(); }
+    $('dashboard-find-btn')?.addEventListener('click',() => focusRoster('all','',true));
+    $('roster-clear')?.addEventListener('click',() => focusRoster('all','',true));
+    for (const id of ['dashboard-project-select','dashboard-state-select','roster-search']) {
+      $(id)?.addEventListener(id === 'roster-search' ? 'input' : 'change',() => {
+        dashboardState.project = $('dashboard-project-select').value;
+        dashboardState.filter = $('dashboard-state-select')?.value || 'all';
+        dashboardState.rosterLimit = PAGE_SIZE;
+        renderRoster();
+      });
+    }
+    $('activity-search')?.addEventListener('input',() => {
+      dashboardState.activityLimit = PAGE_SIZE;
+      renderActivityLog();
     });
-    window.addEventListener('online', () => { if (canReadDashboard()) { loadDashboard(); pollActivity(true); } });
-    window.addEventListener('offline', () => { setConnection('dashboard-connection-state', 'Offline', 'offline'); setActivityConnection('Offline', 'offline'); });
+    $('dashboard-roster-more')?.addEventListener('click',() => showMore('rosterLimit',PAGE_SIZE,'dashboard-roster-list',renderRoster));
+    $('dashboard-projects-more')?.addEventListener('click',() => showMore('projectLimit',PROJECT_PAGE_SIZE,'dashboard-readiness-list',() => renderReadiness(dashboardState.data)));
+    $('activity-more')?.addEventListener('click',() => showMore('activityLimit',PAGE_SIZE,'activity-list',renderActivityLog));
+    $('dashboard-refresh-btn')?.addEventListener('click',refreshVisible);
+    $('activity-refresh-btn')?.addEventListener('click',() => pollActivity(true));
+    document.addEventListener('mea:viewchange',refreshVisible);
+    document.addEventListener('visibilitychange',refreshVisible);
+    window.addEventListener('online',refreshVisible);
+    window.addEventListener('offline',indicateOffline);
+    window.addEventListener('storage',event => {
+      if (!event.key || event.key === 'mea_login_v1' || event.key === 'mea_cfg2') {
+        syncContext();
+        if (dashboardVisible()) window.showView?.('home');
+      }
+    });
   }
 
   document.addEventListener('DOMContentLoaded', () => {
     bind();
-    if (canReadDashboard()) {
-      const cached = cacheRead(ACTIVITY_CACHE_KEY);
-      if (cached && cached.events) dashboardState.activity = Model.mergeActivity([], cached.events);
-      renderActivityPreview();
-    }
+    if (dashboardVisible()) refreshVisible();
   });
 
   window.meaDashboard = {

@@ -1,4 +1,14 @@
-# SUSCart current deployment
+# SUScart deployment
+
+## 26 December 2026
+
+The production app uses the existing tracker deployment at version 11 and inventory deployment at version 18. The app shell uses cache v47. The public GitHub Pages build excludes test fixtures, Apps Script sources and internal documentation. See the [walkthrough and verification record](docs/suscart-redesign.md).
+
+- Keep both Apps Script deployment IDs, the account that runs each script, and access settings unchanged when publishing. No workbook migration is required. Leave receipt delivery in its existing mode. Synchronous approvals record dispatch outcomes in the hidden `_MEA_RECEIPTS` ledger when needed. Preserve it alongside `_MEA_EVENTS`.
+- Treat `ACTIVITY_LOG` and `IDEMPOTENCY_LOG` as append-only. A duplicate event ID can receive a display key for paging. The original audit record stays intact. Check for unresolved moves before switching versions.
+- For rollback, revert the UI release on the main branch and choose a fresh service-worker cache name. In Manage deployments, select tracker version 10 and inventory version 17 on the existing IDs if the corresponding service needs rollback. Preserve the logs and all new transactions. Recheck catalog availability and permissions before resuming staff operations.
+
+## Earlier setup notes
 
 ## Member and tracker reliability release
 

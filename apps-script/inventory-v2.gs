@@ -27,7 +27,16 @@ function invBook_() { return invOpenBook_(PropertiesService.getScriptProperties(
 function invDrainReceipts_() {
   if (!invRuntime_) return;
   var started=Date.now();
-  invRuntime_.receipts.splice(0).forEach(function(event) {try {invReceipt_(event);} catch (_) {if(event.type==='SPECIAL_REVIEW' && event.status==='VERIFIED')event.result.emailStatus='FAILED';invRuntime_.timings.receiptFailures=(invRuntime_.timings.receiptFailures || 0)+1;}});
+  invRuntime_.receipts.splice(0).forEach(function(event) {
+    var approval = event.type === 'SPECIAL_REVIEW' && event.status === 'VERIFIED';
+    var dispatchStarted = false;
+    try { invReceipt_(event, function() { dispatchStarted = true; }); }
+    catch (_) {
+      if (approval) event.result.emailStatus = dispatchStarted ? 'UNCERTAIN' : 'FAILED';
+      invRuntime_.timings.receiptFailures = (invRuntime_.timings.receiptFailures || 0) + 1;
+    }
+    if (approval) invRecordApprovalReceipt_(event);
+  });
   invRuntime_.timings.receiptMs=(invRuntime_.timings.receiptMs || 0)+Date.now()-started;
 }
 function invAppendRows_(sheet, rows) {
@@ -167,9 +176,9 @@ function invUpsertAccount_(user, c) {
 function invProjectKey_(v) { return invText_(v).replace(/\s+/g, ' ').toLowerCase(); }
 function invHistoryActor_(p) { return p.idToken ? invResolveAccount_(p.idToken) : invUnverified_(p.idNumber); }
 function invCanReturn_(actor, r) { return r.caseType === 'BORROWING' && !r.deleted && r.returnable !== false && r.outstandingQty > 0 && (invOwns_(actor, r) || invManagesProject_(actor, r.project)); }
-function invScopedHistory_(p, actor) {
+function invScopedHistory_(p, actor, records) {
   actor = actor || invHistoryActor_(p);
-  var records = invHistory_();
+  records = records || invHistory_();
   if (p.scope === 'officer' && !(actor.verified && actor.admin)) throw invError_('Verified officer access required.', 'FORBIDDEN');
   var project = invProjectKey_(p.project);
   if (p.scope === 'project' && project && !invViewsProject_(actor, p.project)) throw invError_('This project or department is not assigned to your tracker account.', 'FORBIDDEN');
@@ -187,11 +196,13 @@ function invScopedHistory_(p, actor) {
 }
 function invHistoryResponse_(p) {
   var actor = invHistoryActor_(p), projects = {}, labels = [];
-  (actor.projects || []).concat(invHistory_().map(function(r) { return r.project; })).forEach(function(label) {
+  // Scope the same snapshot that supplied the project labels. Never reuse it across writes.
+  var records = invHistory_();
+  (actor.projects || []).concat(records.map(function(r) { return r.project; })).forEach(function(label) {
     label = invText_(label).replace(/\s+/g, ' '); var key = invProjectKey_(label);
     if (key && invViewsProject_(actor, label) && !projects[key]) { projects[key] = true; labels.push(label); }
   });
-  return {ok:true, records:invScopedHistory_(p, actor), projects:labels.sort(), admin:actor.verified && actor.admin === true};
+  return {ok:true, records:invScopedHistory_(p, actor, records), projects:labels.sort(), admin:actor.verified && actor.admin === true};
 }
 function invQty_(v) { var n = Number(v); if (['string','number'].indexOf(typeof v) < 0 || !Number.isSafeInteger(n) || n < 1 || n > 9999) throw invError_('Quantity must be a whole number from 1 to 9999.'); return n; }
 function invId_(v) { var id = invText_(v); if (!/^\d{6}$/.test(id)) throw invError_('A six-digit member ID is required.'); return id; }
@@ -288,7 +299,22 @@ function invCatalog_() {
   if(invRuntime_)invRuntime_.catalog=items;
   return items;
 }
-function invEvents_() { if(invRuntime_ && invRuntime_.events)return invRuntime_.events;var events=invRows_(MEA_INV.journal).map(function(row) { return JSON.parse(row[2]); });if(invRuntime_)invRuntime_.events=events;return events; }
+function invEvents_() {
+  if (invRuntime_ && invRuntime_.events) return invRuntime_.events;
+  // The JSON in column C is authoritative, including its retry ID and owner.
+  var sheet = invSheet_(MEA_INV.journal), count = sheet.getLastRow() - 1;
+  var events = [];
+  if (count > 0) {
+    if (sheet.getLastColumn() < 3) {
+      // Retain the original parse failure on a truncated journal.
+      events = invRows_(MEA_INV.journal).map(function(row) { return JSON.parse(row[2]); });
+    } else {
+      events = sheet.getRange(2, 3, count, 1).getValues().map(function(row) { return JSON.parse(row[0]); });
+    }
+  }
+  if (invRuntime_) invRuntime_.events = events;
+  return events;
+}
 
 // Run once in the inventory editor after testing a copied workbook. Older
 // journal entries may already have received mail, so start at the current end.
@@ -296,11 +322,12 @@ function setupInventoryReceiptWorker() {
   return invWithLock_(function() {
     var props = PropertiesService.getScriptProperties();
     invEnsure_(invBook_(), '_MEA_RECEIPTS', ['Journal row', 'Event ID', 'Status', 'Updated at', 'Attempts']);
+    var exists = ScriptApp.getProjectTriggers().some(function(trigger) {return trigger.getHandlerFunction() === 'runInventoryReceiptWorker';});
+    if (!exists) ScriptApp.newTrigger('runInventoryReceiptWorker').timeBased().everyMinutes(5).create();
+    // Enable queuing only after a trigger exists. Setup failures retain synchronous delivery.
     if (props.getProperty('MEA_RECEIPT_CURSOR') === null) {
       props.setProperty('MEA_RECEIPT_CURSOR', String(invSheet_(MEA_INV.journal).getLastRow() + 1));
     }
-    var exists = ScriptApp.getProjectTriggers().some(function(trigger) {return trigger.getHandlerFunction() === 'runInventoryReceiptWorker';});
-    if (!exists) ScriptApp.newTrigger('runInventoryReceiptWorker').timeBased().everyMinutes(5).create();
     return {ok:true};
   });
 }
@@ -426,17 +453,64 @@ function reconcileInventoryRows(startRow, repair) {
     return result;
   });
 }
+// Synchronous sends happen outside the business lock. Record the outcome in
+// the existing receipt ledger without rewriting a committed journal entry.
+function invRecordApprovalReceipt_(event) {
+  try {
+    var position = invRuntime_.events.indexOf(event) + 2;
+    if (position < 2 || !event.result.emailStatus) return;
+    invWithLock_(function() {
+      // A newly enabled worker owns the ledger tail for its dispatch lease.
+      if (Number(PropertiesService.getScriptProperties().getProperty('MEA_RECEIPT_CURSOR')) >= 2) return;
+      var ledger = invEnsure_(invBook_(), '_MEA_RECEIPTS', ['Journal row', 'Event ID', 'Status', 'Updated at', 'Attempts']);
+      invAppendRows_(ledger, [[position, event.clientId, event.result.emailStatus, new Date(), 1]]);
+      SpreadsheetApp.flush();
+    });
+  } catch (_) {
+    // The approval is durable. A retry must never send another email.
+    invRuntime_.timings.receiptLogFailures = (invRuntime_.timings.receiptLogFailures || 0) + 1;
+  }
+}
+
+function invApprovalStatus_(event) {
+  try {
+    var position = invEvents_().indexOf(event) + 2;
+    var ledger = invBook_().getSheetByName('_MEA_RECEIPTS');
+    var count = ledger ? ledger.getLastRow() - 1 : 0;
+    var rows = count > 0 ? ledger.getRange(2, 1, count, 3).getValues() : [];
+    for (var i = rows.length - 1; i >= 0; i--) {
+      if (Number(rows[i][0]) !== position || invText_(rows[i][1]) !== invText_(event.clientId)) continue;
+      var status = rows[i][2];
+      if (status === 'SENT' || status === 'FAILED') return status;
+      return status === 'RETRY' ? 'PENDING' : 'UNCERTAIN';
+    }
+    var cursor = Number(PropertiesService.getScriptProperties().getProperty('MEA_RECEIPT_CURSOR'));
+    if (cursor >= 2 && cursor <= position) return 'PENDING';
+  } catch (_) { /* A missing confirmation cannot undo or repeat an approval. */ }
+  return 'UNCERTAIN';
+}
+
 function invFindEvent_(clientId) {
-  return invEvents_().find(function(e) { return e.clientId === clientId; });
+  var events = invEvents_(), found = null;
+  for (var i = 0; i < events.length; i++) {
+    if (invText_(events[i].clientId) !== clientId) continue;
+    if (found) throw invError_('Retry identifier matches multiple operations. Refresh and contact SUS.', 'CONFLICT');
+    found = events[i];
+  }
+  return found;
 }
 function invClient_(p) { var id = invText_(p.clientId); if (!/^[A-Za-z0-9-]{8,120}$/.test(id)) throw invError_('A valid retry identifier is required.'); return id; }
 function invReplay_(p, type) {
-  var prior = invFindEvent_(invClient_(p));
+  p.clientId = invClient_(p);
+  var prior = invFindEvent_(p.clientId);
   if (!prior) return null;
   if (!invOwns_(p.actor || invUnverified_(p.idNumber), prior) || prior.type !== type) throw invError_('Retry identifier belongs to another operation.');
   // A retried operation is immutable. Do not reuse a key for edited items or quantities.
   if (prior.request !== invRequestFingerprint_(p, type)) throw invError_('This request changed after submission. Refresh and try again.', 'CHANGED_REQUEST');
   try { invProjectEvent_(prior); } catch (_) { /* projection repaired separately; journal already committed */ }
+  if (type === 'SPECIAL_REVIEW' && prior.status === 'VERIFIED') {
+    return Object.assign({}, prior.result, {emailStatus:invApprovalStatus_(prior)});
+  }
   return prior.result;
 }
 function invRequestFingerprint_(p, type) {
@@ -487,19 +561,27 @@ function invCheckout_(p) {
     }
   })};
 }
+// invCatalog_ has already checked that permanent IDs are unique. Map keeps strict ID types.
+function invCheckoutItems_() {
+  if (invRuntime_ && invRuntime_.itemsById) return invRuntime_.itemsById;
+  var items = new Map();
+  invCatalog_().forEach(function(item) { items.set(item.id, item); });
+  if (invRuntime_) invRuntime_.itemsById = items;
+  return items;
+}
 function invSubmit_(p, special) {
   if (p.caseType !== 'BORROWING' && p.caseType !== 'CONSUMING') throw invError_('Choose Borrow or Consume. Returns start from History.');
   var eventType = special ? 'SPECIAL_REQUEST' : 'ORDER';
   var replay = invReplay_(p, eventType); if (replay) return replay;
   if (special && p.caseType !== 'BORROWING') throw invError_('Items that require SUS approval can only be borrowed.', 'SPECIAL_BORROW_ONLY');
-  var actor = p.actor || invUnverified_(p.idNumber), owner = actor.member.idNumber, catalog = invCatalog_();
+  var actor = p.actor || invUnverified_(p.idNumber), owner = actor.member.idNumber, items = invCheckoutItems_();
   if (!Array.isArray(p.items) || !p.items.length || p.items.length > 100) throw invError_('Choose between 1 and 100 item entries.');
   var seen = {};
   var lines = p.items.map(function(line) {
     if (!line || typeof line !== 'object' || Array.isArray(line)) throw invError_('Invalid item entry. Refresh your cart.');
-    var matches = catalog.filter(function(i) { return i.id === line.id; });
-    if (matches.length !== 1) throw invError_('An item changed or was removed. Refresh your cart.');
-    var item = matches[0], qty = invQty_(line.qty);
+    var item = items.get(line.id);
+    if (!item) throw invError_('An item changed or was removed. Refresh your cart.');
+    var qty = invQty_(line.qty);
     if (item.requiresManualVerification && !special) throw invError_(item.title + ' requires manual verification. Contact SUS; submit these separately as a special request.', 'MANUAL_VERIFICATION_REQUIRED');
     if (special && !item.requiresManualVerification) throw invError_('Only Special Inventory items belong in a special request. Refresh your cart.');
     if (seen[item.id]) throw invError_('Duplicate item entry.'); seen[item.id] = true;
@@ -520,9 +602,9 @@ function invSubmit_(p, special) {
   return invAppendEvent_(event);
 }
 function invHistory_() {
-  var records = [];
+  var events = invEvents_(), records = [];
   var returns = {};
-  invEvents_().forEach(function(e) {
+  events.forEach(function(e) {
     if (e.type === 'RETURN') { returns[e.borrowId] = (returns[e.borrowId] || 0) + e.qty; return; }
     if (e.type === 'SPECIAL_REQUEST') e.lines.forEach(function(line) {
       records.push({requestOnly:true,reason:line.reason || '',requestStatus:'PENDING',requestedAction:e.caseType,recordId:line.recordId,reference:line.reference,itemId:line.itemId,item:line.item,qty:line.qty,caseType:'SPECIAL_REQUEST',idNum:e.idNumber,ownerKey:e.ownerKey,verified:!!e.verified,accountKind:e.accountKind,guestCode:e.guestCode,name:e.name || '',project:e.project,committee:e.committee,time:e.time,returnable:false});
@@ -532,12 +614,19 @@ function invHistory_() {
         returnedQty: 0, caseType: e.caseType, idNum: e.idNumber, project: e.project, committee: e.committee, time: e.time, returnable: e.caseType === 'BORROWING', name: e.name || '', email: e.email || ''});
     });
   });
-  invEvents_().filter(function(e) { return e.type === 'SPECIAL_REVIEW'; }).forEach(function(e) {
-    var record = records.find(function(r) { return r.recordId === e.recordId && r.requestOnly; });
+  // Preserve the first matching record, including when old rows share an ID.
+  // Reviews match only special requests. Corrections match the first record of either kind.
+  var first = new Map(), special = new Map();
+  records.forEach(function(record) {
+    if (!first.has(record.recordId)) first.set(record.recordId, record);
+    if (record.requestOnly && !special.has(record.recordId)) special.set(record.recordId, record);
+  });
+  events.filter(function(e) { return e.type === 'SPECIAL_REVIEW'; }).forEach(function(e) {
+    var record = special.get(e.recordId);
     if (record) { record.requestStatus=e.status; record.reviewNote=e.note; record.reviewedBy=e.name; record.reviewedAt=e.time; record.recordRevision=(record.recordRevision || 0)+1; }
   });
-  invEvents_().filter(function(e) { return e.type.indexOf('RECORD_') === 0; }).forEach(function(e) {
-    var record = records.find(function(r) { return r.recordId === e.recordId; }); if(!record)return;
+  events.filter(function(e) { return e.type.indexOf('RECORD_') === 0; }).forEach(function(e) {
+    var record = first.get(e.recordId); if(!record)return;
     if(e.type === 'RECORD_EDIT') { record.qty=e.changes.qty; if(record.caseType==='BORROWING')record.borrowedQty=e.changes.qty; record.project=e.changes.project; record.committee=e.changes.committee; }
     else record.deleted=e.type==='RECORD_DELETE';
     record.recordRevision=(record.recordRevision || 0)+1;

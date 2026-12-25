@@ -2,6 +2,12 @@
 
 A mobile-first Progressive Web App for the Management Engineering Association. It combines the NFC/manual ID Tracker, the room-inventory catalog, and the SUS Dashboard in one static GitHub Pages app backed by Google Sheets and Apps Script.
 
+## Try SUScart locally
+
+Run `node tests/serve-preview.js` and open [the sample app](http://127.0.0.1:8787/). The yellow bar switches between fictional accounts. Select **Member**, open **Supplies**, choose **Whiteboard Markers**, set the quantity and press **Borrow** or **Consume**. Open **Cart** to review the saved line. Checkout is a separate step.
+
+See the [SUScart walkthrough, backend map and test results](docs/suscart-redesign.md) for reviewer, project, guest and staff scenarios. Use the sample server or an exported preview for demonstrations. The regular app files use the configured services.
+
 ## What is included
 
 - ID Operations Dashboard for Admin and Dashboard users.
@@ -9,7 +15,7 @@ A mobile-first Progressive Web App for the Management Engineering Association. I
 - Interactive ID operation totals derived from one normalized tracker response.
 - Project Readiness Matrix with reusable readiness calculation and traffic-light status.
 - Dedicated cross-device Activity Log with a compact dashboard preview, incremental polling, cached offline fallback, visibility/online recovery, and exponential retry backoff.
-- Existing ID Tracker, inventory catalog, checkout, offline queues, installed PWA behavior, and dark-teal responsive design remain in place.
+- Role-aware Home, Supplies, Cart and Requests, with four themes, offline status and a dedicated ID Tracker.
 
 ## Architecture
 
@@ -18,7 +24,7 @@ The frontend is static and deployable to GitHub Pages. Google Sheets remain the 
 | Source | Use |
 |---|---|
 | `[SUS] MEA ID tracker` (`1426S83-4R3b7Ys81thvRETPbmIiNjJtYw853gFhuj-I`) | `MAIN` as the home/member list, plus `INVENTORY`, `W/Proj`, `DEPLOYED`, `PRINTING`, `ACCESS`, `CBAB`, and new `ACTIVITY_LOG`/`IDEMPOTENCY_LOG` tabs |
-| `[2627] MEA Room Inventory` | Existing Catalog, order, and history backend |
+| `[2627] MEA Room Inventory` | Supplies, orders, returns, reviews and account carts in the separate [inventory script](apps-script/inventory-v2.gs) |
 
 The consolidated Apps Script is [apps-script/sus-dashboard-reference.gs](apps-script/sus-dashboard-reference.gs). It explicitly opens spreadsheet `1426S83-4R3b7Ys81thvRETPbmIiNjJtYw853gFhuj-I` and uses `MAIN` as the home/member sheet. It contains no deployed URL or access token and is intended to be the single tracker web-app script. It preserves the legacy `tracker`, `login`, `access`, and `meansList` routes, includes the optional `deets` lookup and spreadsheet-bound `bulkMove` utility, and adds the Dashboard routes. Keep the `[2627] MEA Room Inventory` backend separate.
 
@@ -120,8 +126,8 @@ See [the loading plan and verification results](docs/2026-10-20-loading-performa
 - Apps Script Web Apps do not provide persistent WebSockets, so cross-device activity is resilient cursor polling rather than a push channel.
 - Cached Dashboard/Activity data is device-local fallback only and is clearly labeled; the shared source of truth remains Google Sheets.
 
-## SUSCart workflow update
+## SUScart workflow
 
-SUSCart supports per-item Borrow/Consume selection, mixed-action checkout, account-specific saved carts, and partial/full returns from Personal History. Optional school Google connection adds private cross-device cart sync; ID-only submissions remain available. See [DEPLOYMENT-SUSCART.md](DEPLOYMENT-SUSCART.md) for backend migration, Firebase configuration, verification, and rollback. Deploy the v2 room-inventory backend before releasing these frontend changes.
+Borrow and Consume save separate lines for the same item. Requests tracks partial and full returns, approval decisions and project records. School sign-in through Supabase adds private cart sync across devices. ID-only submissions remain available. This UI uses the existing v2 room-inventory backend. See [deployment notes](DEPLOYMENT-SUSCART.md) for configuration, verification and rollback.
 
-Run all local tests with `node --test tests/*.test.js`. The separate `tests/serve-workflow-fixture.js` provides a local preview with sample data and intercepted requests; it never writes production data.
+Run unit tests with `node --test tests/*.test.js`. See the [browser test instructions](docs/suscart-redesign.md#repeat-the-checks) for layout, accessibility, workflows and offline recovery.

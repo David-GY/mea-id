@@ -310,6 +310,7 @@
     scanLog: [],             // { idNumber, status, time }
     lastId: null,            // logged-in ID lookup result: { idNumber, name, role, committee, status }
     projectOptions: [],
+    historyFilter: 'all',
     historyTab: 'personal',  // personal | project
     checkoutCase: 'BORROWING' // BORROWING | CONSUMING | RETURNING
   };
@@ -406,16 +407,66 @@
     return { found: false, idNumber: String(idNumber).trim(), name: '', level: 'NONE', status: 'NOT_FOUND' };
   }
 
+  function uiIcon(name) {
+    return '<svg class="icon" aria-hidden="true"><use href="#i-' + name + '"/></svg>';
+  }
+
   function renderIdentity() {
     const r = state.lastId;
-    const idText = r ? (r.accountKind === 'GUEST' ? 'Guest · ' + r.guestCode : r.idNumber + (r.verified ? ' · Verified member' : ' · ID-only')) : '—';
-    const nameText = (r && r.name) ? r.name : (r ? 'Unknown Member' : '—');
-    ['home', 'settings', 'help', 'history'].forEach(v => {
-      const idEl = document.getElementById(v + '-identity-id');
-      const nameEl = document.getElementById(v + '-identity-name');
-      if (idEl) idEl.textContent = idText;
-      if (nameEl) nameEl.textContent = nameText;
-    });
+    const name = String(r?.name || '').trim() || (r?.accountKind === 'GUEST' ? 'Guest' : 'Member');
+    const words = name.split(/\s+/);
+    // MAIN may store a display name or a family-name-first roster entry.
+    const familyFirst = /^([^,]+),\s*(\S+)/.exec(name);
+    const given = String(r?.nickname || familyFirst?.[2] || words[0]).trim() || words[0];
+    const family = familyFirst?.[1] || (words.length > 1 ? words[words.length-1] : '');
+    const initials = (Array.from(given)[0] + (Array.from(family)[0] || '')).toUpperCase();
+    const idText = r?.accountKind === 'GUEST' ? 'Guest · ' + r.guestCode :
+      (r?.idNumber || '') + (r?.verified ? ' · Verified member' : ' · ID-only');
+    document.getElementById('home-identity-name').textContent = given;
+    document.getElementById('settings-identity-name').textContent = name;
+    document.getElementById('header-name').textContent = given;
+    document.getElementById('account-btn').setAttribute('aria-label',initials+' '+given+' · Account and settings');
+    for (const key of ['home','settings']) document.getElementById(key+'-identity-id').textContent = idText;
+    for (const key of ['account','settings']) document.getElementById(key+'-initials').textContent = initials;
+  }
+
+  // Derive Home from the same owner-scoped read that populates personal history.
+  function renderHomeSummary(snapshot = getCachedHistory(historyContext('personal', ''))) {
+    const summary = document.getElementById('home-request-summary');
+    const previous = document.getElementById('recent-supplies');
+    const items = document.getElementById('recent-items');
+    previous.hidden = true;
+    items.replaceChildren();
+    if (!snapshot?.syncedAt || !state.lastId || window.meaHistoryReady?.() === false) {
+      summary.innerHTML = '<p>Track approvals, record returns and check previous requests.</p>';
+      return;
+    }
+    const records = snapshot.records.filter(r => !r.deleted && String(r.idNum).trim() === String(state.lastId.idNumber));
+    const groups = historyGroups(records);
+    const links = [
+      ['pending', 'return', 'Open loans', groups.pending.length],
+      ['special', 'clock', 'Awaiting approval', groups.special.length],
+      ['resolved', 'done', 'Resolved', groups.resolved.length]
+    ];
+    summary.innerHTML = links.map(([key,icon,label,n]) =>
+      '<button type="button" data-summary-filter="' + key + '">' + uiIcon(icon) + label +
+      '<strong>' + n + '</strong>' + uiIcon('chevron') + '</button>').join('') +
+      (snapshot.offline || !navigator.onLine || Date.now()-snapshot.syncedAt>60000 ?
+        '<small>Saved copy · ' + new Date(snapshot.syncedAt).toLocaleString() + '</small>' : '');
+    const recent = new Map();
+    for (const r of records.slice().sort((a,b)=>Date.parse(b.time)-Date.parse(a.time))) {
+      const item = state.inventory.find(i => i.id === r.itemId);
+      if (item && !recent.has(item.id) && r.requestStatus !== 'DECLINED') recent.set(item.id,item);
+      if (recent.size === 3) break;
+    }
+    if (recent.size) {
+      previous.hidden = false;
+      items.innerHTML = Array.from(recent.values()).map(item =>
+        '<button type="button" class="recent-item" data-supply-id="' + escapeHtml(item.id) + '">' +
+        supplySymbol(item) + '<span><strong>' + escapeHtml(item.title) + '</strong><small>' +
+        escapeHtml(MeaCart.requiresManualVerification(item) ? approvalDepartment(item)+' approval required' : item.location || 'Location unassigned') +
+        '</small></span>' + uiIcon('chevron') + '</button>').join('');
+    }
   }
 
   function updateHomeCardStates() {
@@ -428,7 +479,9 @@
 
     const trackerOk = canOpenTracker(state.lastId);
     const dashOk = canOpenDashboard(state.lastId);
-    const hasStaffAccess = trackerOk || dashOk;
+    const canReview = state.lastId?.verified && window.meaCanReview?.() === true;
+    document.getElementById('home-nav-review').hidden = !canReview;
+    const hasStaffAccess = trackerOk || dashOk || canReview;
     if (staffSection) {
       staffSection.hidden = !hasStaffAccess;
       staffSection.setAttribute('aria-hidden', hasStaffAccess ? 'false' : 'true');
@@ -449,22 +502,9 @@
       dashSub.textContent = 'Setup required — contact an admin';
       return;
     }
-    trackerSub.textContent = trackerOk ? 'Choose a destination & move IDs' : 'Restricted — Tracker access required';
-    dashSub.textContent = dashOk ? 'Analytics & reports' : 'Restricted — Dashboard access required';
+    trackerSub.textContent = trackerOk ? 'Scan or enter IDs' : 'Restricted — Tracker access required';
+    dashSub.textContent = dashOk ? 'Check readiness and activity' : 'Restricted — Dashboard access required';
   }
-
-  /* ---------------- Accessibility: keyboard support for role="button" divs ----------------
-     A handful of controls (home cards, bottom nav) are non-<button> elements
-     for layout reasons; this makes them behave like real buttons for anyone
-     navigating by keyboard or screen reader, without touching their click
-     handlers, which stay bound the normal way. */
-  document.addEventListener('keydown', (e) => {
-    if (e.key !== 'Enter' && e.key !== ' ') return;
-    const el = e.target.closest('[role="button"]');
-    if (!el) return;
-    e.preventDefault();
-    el.click();
-  });
 
   /* ---------------- Init ---------------- */
 
@@ -472,16 +512,12 @@
     seedDefaultScriptUrls();
 
     bindNav();
-    bindMainNav();
-    bindSidebarLogout();
     bindLogin();
     bindHome();
     bindSettings();
-    bindHeaderActions();
     bindCatalogToggle();
     document.getElementById('catalog-refresh')?.addEventListener('click', () => loadInventory({force: true}));
     bindCheckoutForm();
-    bindModal();
     bindInstallBanner();
     renderContacts();
 
@@ -509,127 +545,143 @@
 
   /* ---------------- Navigation ---------------- */
 
-  function bindNav() {
-    document.querySelectorAll('#bottom-nav .nav-btn').forEach(btn => {
-      btn.addEventListener('click', () => showView(btn.dataset.view));
-    });
-  }
+  const VIEW_TITLES = {
+    login: 'Sign in', home: 'Home', catalog: 'Supplies', cart: 'Cart', checkout: 'Checkout',
+    history: 'Requests & returns', settings: 'Settings', help: 'Help', dashboard: 'SUS Dashboard',
+    'activity-log': 'Activity log'
+  };
 
-  function bindMainNav() {
-    document.querySelectorAll('#bottom-nav-main .nav-btn').forEach(btn => {
-      btn.addEventListener('click', () => {
-        if (state.view === 'history' && (btn.id === 'nav-slot-2' || btn.id === 'nav-slot-3')) {
-          setHistoryTab(btn.id === 'nav-slot-2' ? 'personal' : 'project');
-          return;
-        }
-        showView(btn.dataset.mainview);
+  function bindNav() {
+    document.addEventListener('click', event => {
+      const link = event.target.closest('[data-view]');
+      if (link) showView(link.dataset.view);
+    });
+    document.querySelectorAll('[data-history-tab]').forEach(button => {
+      button.addEventListener('click', () => setHistoryTab(button.dataset.historyTab));
+    });
+    document.querySelectorAll('[data-history-filter]').forEach(button => {
+      button.addEventListener('click', () => {
+        state.historyFilter = button.dataset.historyFilter;
+        filterHistory();
       });
     });
-  }
-
-  // The pinned "Log out" at the bottom of the desktop sidebar — present in
-  // both nav bars since either one can be the active sidebar at a time.
-  function bindSidebarLogout() {
-    document.querySelectorAll('.sidebar-logout-link').forEach(link => {
-      link.addEventListener('click', performLogout);
+    document.getElementById('history-search').addEventListener('input', filterHistory);
+    document.getElementById('history-clear').onclick = () => {
+      state.historyFilter = 'all';
+      document.getElementById('history-search').value = '';
+      filterHistory();
+      document.getElementById('history-search').focus();
+    };
+    document.getElementById('history-active').onclick = () => document.getElementById('history-deleted-toggle').click();
+    document.getElementById('orderSyncPill').onclick = () => window.flushPendingOrders?.();
+    document.getElementById('cart-checkout-btn').onclick = () => showView('checkout');
+    document.getElementById('cart-summary-jump').onclick = () => {
+      document.getElementById('cart-summary-heading').focus({preventScroll:true});
+      document.getElementById('cart-totals').scrollIntoView({block:'start'});
+    };
+    document.getElementById('home-request-summary').addEventListener('click', event => {
+      const action = event.target.closest('[data-summary-filter]');
+      if (action) showView('history', {filter:action.dataset.summaryFilter});
+    });
+    document.addEventListener('click', event => {
+      const button = event.target.closest('[data-supply-id]');
+      if (button) openItemSheet(button.dataset.supplyId);
+    });
+    window.addEventListener('popstate', event => {
+      if (!event.state?.meaView || handleItemHistory(event.state)) return;
+      if (document.getElementById('workflow-dialog').open) closeWorkflow();
+      const target = !state.lastId ? 'login' : event.state.meaView === 'login' ? 'home' : event.state.meaView;
+      const allowed = !['dashboard','activity-log'].includes(target) || canOpenDashboard(state.lastId);
+      showView(allowed ? target : 'home', {back:true, scroll:event.state.scroll});
     });
   }
 
-  // Views that use the SUS/MEA identity header + the Home/Settings/Help
-  // bottom nav instead of the standard app header + Catalog/Cart/Checkout nav.
-  const MAIN_VIEWS = ['home', 'settings', 'help', 'history', 'dashboard', 'activity-log'];
+  // Store only the view and scroll position. Keep Google callbacks and tracker links intact.
+  function rememberView(view, previous, options) {
+    if (!window.history?.replaceState || !window.location) return;
+    const current = window.history.state;
+    const replace = !current?.meaView || options.back || options.replace || view === previous ||
+      previous === 'login' || view === 'login';
+    if (!replace) window.history.replaceState({meaView:previous, scroll:window.scrollY}, '');
+    const hash = view === 'catalog' ? '#inventory' : '';
+    const target = window.location.pathname + window.location.search + hash;
+    const callback = window.MeaSchoolAuth?.callbackPresent?.();
+    window.history[replace ? 'replaceState' : 'pushState']({meaView:view,scroll:options.scroll || 0}, '',
+      callback || (view === 'login' && window.location.hash === '#inventory') ? window.location.href : target);
+  }
 
-  function showView(view) {
+  function showView(view, options = {}) {
+    if (!Object.hasOwn(VIEW_TITLES,view)) return;
+    if (!state.lastId) view = 'login';
     if ((view === 'dashboard' || view === 'activity-log') && !canOpenDashboard(state.lastId)) {
-      showToast('You don\'t have permission to open SUS Dashboard', true);
+      showToast('This account does not have dashboard access.', true);
       return;
     }
-    state.view = view;
-    document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
-    document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
-    document.getElementById('view-' + view).classList.add('active');
-
-    const navBtn = document.querySelector('.nav-btn[data-view="' + view + '"]') ||
-                   document.querySelector('.nav-btn[data-mainview="' + view + '"]');
-    if (navBtn) navBtn.classList.add('active');
-
-    const isMain = MAIN_VIEWS.includes(view);
+    if (view === 'checkout' && (!Object.keys(state.cart).length || !cartReady())) view = 'cart';
+    const previous = state.view;
     const isLogin = view === 'login';
-
-    // The desktop sidebar is hidden on the login screen. Keep the wide-screen
-    // content centered in the viewport until the sidebar is actually visible.
-    document.body.classList.toggle('has-desktop-sidebar', !isLogin);
-
-    // Login/Home/Settings/Help/History all use their own top brand block —
-    // hide the shared app chrome so it isn't duplicated. Catalog/Cart/
-    // Checkout share the standard header + bottom nav.
-    document.getElementById('app-header').style.display = (isMain || isLogin) ? 'none' : 'flex';
-    document.getElementById('bottom-nav').style.display = (isMain || isLogin) ? 'none' : 'flex';
-    document.getElementById('bottom-nav-main').style.display = isMain ? 'flex' : 'none';
-    document.getElementById('cart-icon-btn').style.display = view === 'catalog' ? 'flex' : 'none';
-    document.getElementById('contact-icon-btn').style.display = view === 'catalog' ? 'flex' : 'none';
-
-    // History repurposes the Settings/Help nav slots as Personal/Project —
-    // relabel them here, and restore the defaults for every other view.
-    applyMainNavForView(view);
-
+    if (view !== previous) {
+      const toast = document.getElementById('toast');
+      if (!toast.classList.contains?.('error')) toast.classList.remove('show');
+    }
+    rememberView(view, previous, options);
+    state.view = view;
+    const active = document.getElementById('view-' + view);
+    document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v === active));
+    document.title = VIEW_TITLES[view] + ' · SUScart';
+    document.body.classList.toggle('signed-in', !isLogin);
+    document.getElementById('app-header').hidden = isLogin;
+    document.querySelectorAll('#app-header [data-view]').forEach(button => {
+      const selected = button.dataset.view === (view === 'checkout' ? 'cart' : view);
+      button.classList.toggle('active', selected);
+      if (selected) button.setAttribute('aria-current','page');
+      else button.removeAttribute('aria-current');
+    });
+    if (view !== 'settings') hideInstallBanner();
     if (view === 'settings') {
       document.getElementById('settings-script-url').value = getTrackerScriptUrl();
-      const trackerTokenInput = document.getElementById('settings-tracker-token');
-      if (trackerTokenInput) trackerTokenInput.value = getTrackerToken();
+      document.getElementById('settings-tracker-token').value = getTrackerToken();
       document.getElementById('settings-inventory-url').value = getInventoryScriptUrl();
-      const tokenInput = document.getElementById('settings-inventory-token');
-      if (tokenInput) tokenInput.value = getInventoryToken();
+      document.getElementById('settings-inventory-token').value = getInventoryToken();
     }
-    if (view === 'home') { updateHomeCardStates(); scheduleHistoryPrefetch(); }
+    if (view === 'home') { updateHomeCardStates(); renderHomeSummary(); scheduleHistoryPrefetch(); }
     if (view === 'history') {
-      setHistoryTab('personal');
+      if (previous !== 'history' && !options.back) {
+        state.historyShowDeleted = false;
+        document.getElementById('history-search').value = '';
+        state.historyFilter = options.filter || 'all';
+      }
+      if (options.review && window.meaCanReview?.()) {
+        applyHistoryProjects({projects:[],admin:true});
+        document.getElementById('history-project-select').value = '__ALL__';
+        setHistoryTab('project', true);
+      } else {
+        setHistoryTab(options.back ? state.historyTab : 'personal', true);
+      }
       window.meaRenderCheckoutResult?.();
     }
     if (view === 'cart') renderCart();
     if (view === 'checkout') renderCheckout();
-    if (view === 'catalog') loadInventory();
-    document.dispatchEvent(new CustomEvent('mea:viewchange', { detail: { view: view } }));
-  }
-
-  // ── History view's Personal/Project tabs ──
-  // The History view reuses the Home/Settings/Help bottom nav's slots 2 & 3
-  // (normally Settings/Help) as Personal/Project instead, per the design —
-  // rather than a fourth, separate nav bar.
-  const NAV_SLOT_DEFAULT = {
-    2: '<span class="nav-emoji"><img class="svg-icon nav-svg-icon" src="icons/ui/cog.svg" alt=""></span>Settings',
-    3: '<span class="nav-emoji"><img class="svg-icon nav-svg-icon" src="icons/ui/contact.svg" alt=""></span>Help'
-  };
-  const NAV_SLOT_HISTORY = {
-    2: '<span class="nav-emoji"><img class="svg-icon nav-svg-icon" src="icons/ui/user.svg" alt=""></span>Personal',
-    3: '<span class="nav-emoji"><img class="svg-icon nav-svg-icon" src="icons/ui/folder.svg" alt=""></span>Project'
-  };
-
-  function applyMainNavForView(view) {
-    const slot2 = document.getElementById('nav-slot-2');
-    const slot3 = document.getElementById('nav-slot-3');
-    if (!slot2 || !slot3) return;
-    const map = view === 'history' ? NAV_SLOT_HISTORY : NAV_SLOT_DEFAULT;
-    slot2.innerHTML = map[2];
-    slot3.innerHTML = map[3];
-  }
-
-  function setHistoryTab(tab) {
-    state.historyTab = tab;
-
-    const slot2 = document.getElementById('nav-slot-2');
-    const slot3 = document.getElementById('nav-slot-3');
-    const homeSlot = document.querySelector('#bottom-nav-main .nav-btn[data-mainview="home"]');
-    [homeSlot, slot2, slot3].forEach(b => b && b.classList.remove('active'));
-    if (tab === 'project') {
-      slot3.classList.add('active');
-    } else {
-      slot2.classList.add('active');
+    if (view === 'catalog') { loadInventory(); sizeCategories(); }
+    document.dispatchEvent(new CustomEvent('mea:viewchange', { detail: { view } }));
+    if (previous !== view || options.back) {
+      document.getElementById('workspace')?.focus({preventScroll:true});
+      window.scrollTo?.({top:options.scroll || 0,behavior:'instant'});
     }
+  }
 
-    const projectSelect = document.getElementById('history-project-select');
-    if (projectSelect) projectSelect.style.display = tab === 'project' ? '' : 'none';
-
+  function setHistoryTab(tab, keepFilters = false) {
+    state.historyTab = state.lastId?.accountKind === 'GUEST' ? 'personal' : tab;
+    if (!keepFilters) {
+      state.historyFilter = 'all';
+      state.historyShowDeleted = false;
+      document.getElementById('history-search').value = '';
+    }
+    document.getElementById('history-scope').hidden = state.lastId?.accountKind === 'GUEST';
+    document.getElementById('history-deleted-toggle').hidden = state.lastId?.accountKind === 'GUEST';
+    document.querySelectorAll('[data-history-tab]').forEach(button =>
+      button.setAttribute('aria-pressed',String(button.dataset.historyTab === state.historyTab)));
+    document.getElementById('history-project-select').hidden = state.historyTab !== 'project';
     renderHistory();
   }
 
@@ -730,6 +782,7 @@
     if (!state.lastId || !navigator.onLine || window.meaHistoryReady?.() === false) return Promise.resolve();
     const context = historyContext('personal', '');
     const result = await fetchHistoryRecords(options, context);
+    if (state.view === 'home' && historyContextValid(context)) renderHomeSummary(result);
     const selected = document.getElementById('history-project-select')?.value;
     if (historyContextValid(context) && selected && Array.isArray(result.projects) &&
         result.projects.some(project => historyProjectKey(project) === historyProjectKey(selected))) {
@@ -746,39 +799,132 @@
     const select = document.getElementById('history-project-select'), chosen = select.value, seen = new Set();
     const labels = data.projects.filter(label => { const key = historyProjectKey(label); if (!key || seen.has(key)) return false; seen.add(key); return true; });
     if (data.admin) labels.unshift('__ALL__');
-    select.innerHTML = '<option value="">Project/Dept</option>' + labels.map(label => `<option value="${escapeHtml(label)}">${label === '__ALL__' ? 'All records (Admin)' : escapeHtml(label)}</option>`).join('');
+    select.innerHTML = '<option value="">Choose project or department</option>' + labels.map(label => `<option value="${escapeHtml(label)}">${label === '__ALL__' ? 'All records (Admin)' : escapeHtml(label)}</option>`).join('');
     select.value = labels.find(label => historyProjectKey(label) === historyProjectKey(chosen)) || '';
   }
 
+  // The catalog uses Special Inventory column E for the verifying department.
+  // Never present the generic catalog category as the name of a reviewer.
+  function approvalDepartment(item) {
+    const category = String(item?.category || '').trim();
+    return category && category !== 'Miscellaneous' ? category : 'SUS';
+  }
   function specialVerificationLabel(itemId, status) {
-    // Special Inventory column E is exposed as category by the catalog API.
     const item = state.inventory.find(item => item.id === itemId && item.requiresManualVerification);
-    const department = String(item?.category || '').trim();
+    const department = item ? approvalDepartment(item) : '';
     return status === 'VERIFIED' ? (department ? `Verified by ${department}` : 'Verified')
       : status === 'DECLINED' ? (department ? `Declined by ${department}` : 'Declined')
       : (department ? `Awaiting ${department} verification` : 'Awaiting verification');
   }
-  function historyRowHtml(rec) {
-    const when = rec.time ? new Date(rec.time).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '';
-    const caseLabel = rec.requestOnly ? (rec.caseType === 'BORROWING' && rec.resolved ? 'Returned' : specialVerificationLabel(rec.itemId, rec.requestStatus)) : rec.deleted ? 'Deleted (restorable)' : rec.caseType === 'CONSUMING' ? 'Consumed' : (rec.resolved ? 'Returned' : (Number(rec.returnedQty) > 0 ? 'Partially returned' : 'Borrowed'));
-    const canReturn = !rec.deleted && rec.caseType === 'BORROWING' && !rec.resolved && rec.recordId && rec.returnable !== false && (rec.canReturn === true || rec.canReturn === undefined && String(rec.idNum) === String(state.lastId?.idNumber));
-    return `
-      <div class="history-item">
-        <div class="history-item-main">
-          <div class="history-item-title">${escapeHtml(rec.item)}${rec.qty ? ' × ' + escapeHtml(rec.qty) : ''}</div>
-          <div class="history-item-meta">${escapeHtml(rec.reference || '')}${rec.accountKind === 'GUEST' ? ' · Guest' : ''} · ${escapeHtml(rec.project || '—')}${rec.committee ? ' · ' + escapeHtml(rec.committee) : ''}${state.historyTab === 'project' && rec.name ? ' · ' + escapeHtml(rec.name) : ''}</div>
-        </div>
-        <div class="history-item-side">
-          <div ${rec.requestOnly ? `data-verification-item="${escapeHtml(rec.itemId || '')}" data-verification-status="${escapeHtml(rec.requestStatus || 'PENDING')}" data-verification-returned="${rec.caseType === 'BORROWING' && rec.resolved ? 'true' : 'false'}"` : ''} class="history-item-case ${rec.resolved ? 'resolved' : 'pending'}">${escapeHtml(caseLabel)}</div>
-          <div class="history-item-date">${when}</div>
-          ${rec.caseType === 'BORROWING' ? `<div>Returned ${Number(rec.returnedQty) || 0} of ${Number(rec.borrowedQty ?? rec.qty) || 0} · ${MeaCart.outstanding(rec)} still out</div>` : ''}
-          <div class="history-record-actions">${rec.canEdit && !rec.requestOnly && !rec.deleted ? `<button type="button" class="btn-secondary" data-record-action="edit" data-record-id="${escapeHtml(rec.recordId)}">Edit</button>` : ''}
-          ${rec.canDelete && !rec.requestOnly ? `<button type="button" class="btn-secondary" data-record-action="${rec.deleted?'restore':'delete'}" data-record-id="${escapeHtml(rec.recordId)}">${rec.deleted?'Restore':'Delete'}</button>` : ''}
-          ${canReturn ? `<button type="button" class="btn-secondary history-return" data-return-id="${escapeHtml(rec.recordId)}">Return items</button>` : ''}
-          </div>${rec.requestOnly ? `${rec.reason ? `<div class="history-request-reason">${escapeHtml(rec.reason)}</div>` : ''}<div class="history-request-notes">${rec.requestStatus === 'VERIFIED' ? escapeHtml(rec.reviewNote || 'No notes added.') : rec.requestStatus === 'DECLINED' ? escapeHtml(rec.reviewNote || 'No notes added.') : 'Borrow notes will appear here once accepted.'}</div>${rec.canReview ? `<button type="button" class="btn-secondary" data-special-review="${escapeHtml(rec.recordId)}">Review request</button>` : ''}` : ''}
+  function historyGroups(records) {
+    return {
+      pending:records.filter(r => r.caseType === 'BORROWING' && !r.resolved),
+      resolved:records.filter(r => r.requestOnly ? r.resolved : r.caseType !== 'BORROWING' || r.resolved),
+      special:records.filter(r => r.requestOnly && r.requestStatus === 'PENDING')
+    };
+  }
 
-        </div>
-      </div>`;
+  function historyRowHtml(rec) {
+    const date = rec.time ? new Date(rec.time) : null;
+    const when = date && Number.isFinite(date.valueOf()) ? date.toLocaleDateString(undefined,
+      { month:'short', day:'numeric', ...(date.getFullYear()!==new Date().getFullYear()?{year:'numeric'}:{}) }) : '';
+    const borrowed = rec.caseType === 'BORROWING';
+    const caseLabel = rec.requestOnly ? (borrowed && rec.resolved ? 'Returned' : specialVerificationLabel(rec.itemId, rec.requestStatus)) :
+      rec.deleted ? 'Deleted' : rec.caseType === 'CONSUMING' ? 'Consumed' :
+      rec.resolved ? 'Returned' : Number(rec.returnedQty) > 0 ? 'Partially returned' : 'Borrowed';
+    const canReturn = !rec.deleted && borrowed && !rec.resolved && rec.recordId && rec.returnable !== false &&
+      (rec.canReturn === true || rec.canReturn === undefined && String(rec.idNum) === String(state.lastId?.idNumber));
+    const meta = [rec.reference, state.historyTab === 'project' && (rec.name || rec.idNum),
+      rec.accountKind === 'GUEST' && 'Guest', rec.project, rec.committee].filter(Boolean).map(escapeHtml).join(' · ');
+    const borrowedQty = Number(rec.borrowedQty ?? rec.qty) || 0;
+    const returned = Number(rec.returnedQty) || 0;
+    const attrs = rec.requestOnly ? 'data-verification-item="' + escapeHtml(rec.itemId || '') +
+      '" data-verification-status="' + escapeHtml(rec.requestStatus || 'PENDING') +
+      '" data-verification-returned="' + String(!!(borrowed && rec.resolved)) + '"' : '';
+    const id = escapeHtml(rec.recordId);
+    const target = escapeHtml([rec.item,rec.reference].filter(Boolean).join(' · '));
+    const tone = rec.deleted || rec.requestStatus === 'DECLINED' ? 'declined' : rec.resolved ? 'resolved' :
+      rec.requestStatus === 'PENDING' ? 'waiting' : 'pending';
+    const actions = [
+      rec.canEdit && !rec.requestOnly && !rec.deleted && '<button type="button" class="btn-secondary" aria-label="Edit '+target+'" data-record-action="edit" data-record-id="'+id+'">Edit</button>',
+      rec.canDelete && !rec.requestOnly && '<button type="button" class="btn-secondary" aria-label="'+(rec.deleted?'Restore ':'Delete ')+target+'" data-record-action="'+(rec.deleted?'restore':'delete')+'" data-record-id="'+id+'">'+(rec.deleted?'Restore':'Delete')+'</button>',
+      canReturn && '<button type="button" class="btn-secondary history-return" aria-label="Return items · '+target+'" data-return-id="'+id+'">Return items</button>',
+      rec.canReview && rec.requestOnly && '<button type="button" class="btn-secondary review-request" aria-label="Review request · '+target+'" data-special-review="'+id+'">Review request</button>'
+    ].filter(Boolean).join('');
+    return `<article class="history-item" data-record="${id}">
+      <div class="history-item-main">
+        <h3>${escapeHtml(rec.item)}${rec.qty ? ' <span>× ' + escapeHtml(rec.qty) + '</span>' : ''}</h3>
+        <div class="history-item-meta">${meta}</div>
+      </div>
+      <div class="history-state">
+        <span ${attrs} class="history-item-case ${tone}">${escapeHtml(caseLabel)}</span>
+        <span class="history-item-date">${when}</span>
+      </div>
+      ${borrowed && !rec.resolved ? `<div class="loan-balance">
+        <progress value="${returned}" max="${borrowedQty || 1}" aria-label="Units returned"></progress>
+        <span>Returned ${returned} of ${borrowedQty} · <strong>${MeaCart.outstanding(rec)} still out</strong></span>
+      </div>` : ''}
+      ${rec.requestOnly && (rec.reason || rec.reviewNote) ? `<div class="history-request-notes">
+        ${rec.reason ? '<p><strong>Reason</strong> '+escapeHtml(rec.reason)+'</p>' : ''}
+        ${rec.reviewNote ? '<p><strong>Review notes</strong> '+escapeHtml(rec.reviewNote)+'</p>' : ''}
+      </div>` : ''}
+      ${actions ? '<div class="history-record-actions" role="group" aria-label="'+escapeHtml(rec.item)+' actions">'+actions+'</div>' : ''}
+    </article>`;
+  }
+
+  // Filter already-authorized rows locally. Keystrokes never trigger a Sheets read.
+  function filterHistory() {
+    if (document.getElementById('history-filters').hidden) return;
+    const q = document.getElementById('history-search').value.trim().toLowerCase();
+    const filter = state.historyFilter || 'all';
+    let count = 0;
+    document.querySelectorAll('[data-history-filter]').forEach(button => {
+      button.setAttribute('aria-pressed',String(button.dataset.historyFilter===filter));
+    });
+    for (const group of ['special','pending','resolved']) {
+      const section = document.getElementById('history-'+group);
+      const rows = [...section.querySelectorAll('[data-record]')];
+      const included = filter === 'all' || filter === group;
+      let matches = 0;
+      for (const row of rows) {
+        row.hidden = !!q && !row.textContent.toLowerCase().includes(q);
+        if (!row.hidden) matches++;
+      }
+      section.hidden = !included || !matches;
+      if (included) count += matches;
+    }
+    const noMatch = document.getElementById('history-no-match');
+    const searching = q || filter !== 'all';
+    noMatch.hidden = count > 0 || !searching;
+    if (!noMatch.hidden) {
+      const empty = {pending:'Nothing left to return',special:'No requests awaiting approval',resolved:'No resolved requests yet'};
+      document.getElementById('history-no-match-title').textContent = q ? 'No matching requests' : empty[filter] || 'No matching requests';
+      document.getElementById('history-clear').textContent = q ? 'Clear search and filters' : 'Show all requests';
+    }
+    const status = document.getElementById('history-search-status');
+    status.textContent = count + (count===1 ? ' request' : ' requests');
+    if (!count && !searching) {
+      const section = document.getElementById('history-pending');
+      section.hidden = false;
+      const pending = document.getElementById('history-pending-list');
+      if (!pending.querySelector('[data-record]') && !pending.querySelector('.history-empty')) {
+        pending.innerHTML += '<div class="history-empty">No requests here yet.</div>';
+      }
+    }
+  }
+
+  function historyMessage(message, alert = false) {
+    window.meaHistoryRecords = [];
+    document.getElementById('history-search-status').textContent = '';
+    document.getElementById('history-filters').hidden = true;
+    document.getElementById('history-special').hidden = true;
+    document.getElementById('history-resolved').hidden = true;
+    document.getElementById('history-pending').hidden = false;
+    document.getElementById('pending-heading').hidden = true;
+    document.getElementById('history-special-list').replaceChildren();
+    document.getElementById('history-total-list').replaceChildren();
+    document.getElementById('history-pending-list').innerHTML = '<div class="history-empty" role="'+(alert?'alert':'status')+'">'+escapeHtml(message)+'</div>';
+    document.getElementById('history-no-match').hidden = true;
   }
 
   let historyLoadToken = 0;
@@ -788,11 +934,19 @@
     if (!pendingList || !totalList) return;
 
     document.getElementById('history-deleted-toggle')?.setAttribute('aria-pressed',String(!!state.historyShowDeleted));
+    document.getElementById('history-deleted-note').hidden = !state.historyShowDeleted;
     const myToken = ++historyLoadToken; // avoids a slow older fetch overwriting a newer render
     const context = historyContext(), cache = getCachedHistory(context);
     if (cache) paintHistory({...cache, saved: true, offline: !navigator.onLine});
     else {
       document.getElementById('history-special-list').replaceChildren();
+      document.getElementById('history-filters').hidden = true;
+      document.getElementById('history-sync').hidden = true;
+      document.getElementById('history-pending').hidden = false;
+      document.getElementById('pending-heading').hidden = true;
+      document.getElementById('history-no-match').hidden = true;
+      document.getElementById('history-special').hidden = true;
+      document.getElementById('history-resolved').hidden = true;
       const skeletonRow = '<div class="history-item skeleton-row skeleton" style="height:52px;"></div>';
       pendingList.innerHTML = skeletonRow.repeat(2);
       totalList.innerHTML = skeletonRow.repeat(3);
@@ -804,55 +958,36 @@
   }
 
   function paintHistory({records, projects, admin, offline, error, syncedAt, saved}) {
-    const pendingList = document.getElementById('history-pending-list');
-    const totalList = document.getElementById('history-total-list');
-    const specialList = document.getElementById('history-special-list');
-    specialList.replaceChildren();
     applyHistoryProjects({projects, admin});
-
-    if (error && !offline) {
-      window.meaHistoryRecords = [];
-      pendingList.innerHTML = `<div class="history-empty" role="alert">${escapeHtml(error)}</div>`;
-      totalList.innerHTML = ''; return;
-    }
-    let scoped = records;
+    const sync = document.getElementById('history-sync');
+    sync.hidden = true;
+    if (error && !offline) return historyMessage(error, true);
+    if (offline && !syncedAt && !records.length) return historyMessage('You’re offline. Reconnect to load your requests.');
+    let scoped;
     if (state.historyTab === 'personal') {
-      const myId = state.lastId && state.lastId.idNumber ? String(state.lastId.idNumber).trim() : '';
-      scoped = records.filter(r => String(r.idNum).trim() === myId);
+      scoped = records.filter(r => String(r.idNum).trim() === String(state.lastId?.idNumber || '').trim());
     } else {
-      const projectSelect = document.getElementById('history-project-select');
-      const chosen = projectSelect ? projectSelect.value : '';
-      if (!chosen) {
-        pendingList.innerHTML = '<div class="history-empty">Select a Project/Dept above</div>';
-        totalList.innerHTML = '<div class="history-empty">Select a Project/Dept above</div>';
-        return;
-      }
-      scoped = chosen==='__ALL__'?records:records.filter(r => historyProjectKey(r.project) === historyProjectKey(chosen));
+      const chosen = document.getElementById('history-project-select').value;
+      if (!chosen) return historyMessage(!admin && Array.isArray(projects) && !projects.length ?
+        'This account has no assigned projects.' : 'Choose a project or department to see its requests.');
+      scoped = chosen==='__ALL__' ? records : records.filter(r => historyProjectKey(r.project) === historyProjectKey(chosen));
     }
-
     window.meaHistoryRecords = records;
-    scoped=scoped.filter(r=>!!r.deleted===!!state.historyShowDeleted);
-    const pending = scoped.filter(r => r.caseType === 'BORROWING' && !r.resolved);
-    const total = scoped.filter(r => r.requestOnly ? r.resolved : (r.caseType !== 'BORROWING' || r.resolved));
-    const special = scoped.filter(r => r.requestOnly && r.requestStatus === 'PENDING');
-
-    const offlineNote = offline
-      ? `<div class="history-offline-note"><img class="svg-icon icon-inline" src="icons/ui/wifi.svg" alt="">${error ? 'Could not refresh' : "You're offline"} — showing ${syncedAt ? 'last synced (' + new Date(syncedAt).toLocaleString() + ')' : 'no saved'} data.</div>`
-      : saved ? `<div class="history-offline-note">Saved copy · ${new Date(syncedAt).toLocaleString()} · Updating…</div>` : '';
-
-    specialList.innerHTML = offlineNote + (special.length ? special.map(historyRowHtml).join('') : '<div class="history-empty">No special requests</div>');
-    pendingList.innerHTML = offlineNote + (pending.length
-      ? pending.map(historyRowHtml).join('')
-      : '<div class="history-empty">No pending requests yet</div>');
-
-    totalList.innerHTML = total.length
-      ? total.map(historyRowHtml).join('')
-      : '<div class="history-empty">Nothing logged yet</div>';
-  }
-
-  function bindHeaderActions() {
-    document.getElementById('cart-icon-btn').addEventListener('click', () => showView('cart'));
-    document.getElementById('contact-icon-btn').addEventListener('click', () => toggleModal(true));
+    scoped = scoped.filter(r=>!!r.deleted===!!state.historyShowDeleted);
+    const updated = syncedAt ? new Date(syncedAt).toLocaleString() : '';
+    const note = offline ? (error ? 'Could not refresh' : 'You’re offline')+' · Saved copy '+updated :
+      saved ? 'Saved copy · '+updated+' · Updating…' : '';
+    sync.textContent = note;
+    sync.hidden = !note;
+    if (!scoped.length) return historyMessage(state.historyShowDeleted ? 'No deleted requests.' : 'No requests here yet.');
+    const groups = historyGroups(scoped);
+    const pendingList = document.getElementById('history-pending-list');
+    document.getElementById('history-filters').hidden = false;
+    document.getElementById('pending-heading').hidden = false;
+    document.getElementById('history-special-list').innerHTML = groups.special.map(historyRowHtml).join('');
+    pendingList.innerHTML = (offline ? '<p class="history-offline-note">Returns made offline will wait for a connection.</p>' : '') + groups.pending.map(historyRowHtml).join('');
+    document.getElementById('history-total-list').innerHTML = groups.resolved.map(historyRowHtml).join('');
+    filterHistory();
   }
 
   /* ---------------- Home (page 1 layout) ---------------- */
@@ -926,9 +1061,11 @@
     const err = document.getElementById('login-error');
 
     async function attemptLogin() {
+      if (btn.disabled) return;
       const idValue = input.value.trim();
       err.textContent = '';
 
+      if (!/^\d{6}$/.test(idValue)) { input.setAttribute('aria-invalid','true'); input.focus(); }
       if (!idValue) {
         err.textContent = 'Enter your ID number.';
         return;
@@ -938,12 +1075,14 @@
         return;
       }
 
+      document.getElementById('google-login').disabled = true;
       btn.disabled = true;
       btn.textContent = 'Checking member ID…';
 
       const result = await fetchIdLookup(idValue);
 
       btn.disabled = false;
+      document.getElementById('google-login').disabled = false;
       btn.textContent = 'Continue with member ID';
 
       if (result.status === 'NOT_CONFIGURED') {
@@ -959,7 +1098,10 @@
         return;
       }
       if (!result.found) {
-        err.textContent = 'ID number not recognized.';
+        err.textContent = 'ID number not recognized. Check all six digits and try again.';
+        input.setAttribute('aria-invalid','true');
+        input.focus();
+        input.select?.();
         return;
       }
 
@@ -971,6 +1113,7 @@
       showView(window.location.hash === '#inventory' ? 'catalog' : 'home');
     }
 
+    input.addEventListener('input', () => { err.textContent=''; input.removeAttribute('aria-invalid'); });
     btn.addEventListener('click', attemptLogin);
     input.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') attemptLogin();
@@ -980,6 +1123,10 @@
   /* ---------------- Home (page 1 layout) ---------------- */
 
   function bindHome() {
+    document.getElementById('home-nav-review').onclick = () => {
+      if (!window.meaCanReview?.()) return;
+      showView('history', {filter:'special', review:true});
+    };
     document.getElementById('home-nav-inventory').addEventListener('click', () => {
       showView('catalog');
     });
@@ -1041,20 +1188,17 @@
       if (inventoryUrl) saveInventoryScriptUrl(inventoryUrl);
       saveInventoryToken(inventoryToken);
 
-      status.textContent = 'Saved!';
+      status.textContent = 'Connections saved on this device.';
       status.className = 'setup-status ok';
       updateHomeCardStates();
       resetHistorySession();
       loadInventory({force: true});
     });
 
-    document.getElementById('logout-link').addEventListener('click', performLogout);
+    document.getElementById('logout-link').addEventListener('click', () => changeAccount('logout'));
   }
 
-  /**
-   * Logs the current person out from anywhere in the app — the Settings
-   * page link (mobile) or either sidebar's pinned "Log out" (desktop).
-   */
+  // Keep account-specific drafts available when this person returns.
   function performLogout() {
     window.meaBeforeLogout?.();
     historyLoadToken++;
@@ -1065,7 +1209,7 @@
     hideInstallBanner();
     const loginInput = document.getElementById('login-id-input');
     const loginErr = document.getElementById('login-error');
-    if (loginInput) loginInput.value = '';
+    if (loginInput) { loginInput.value = ''; loginInput.removeAttribute?.('aria-invalid'); }
     if (loginErr) loginErr.textContent = '';
     showView('login');
   }
@@ -1094,6 +1238,7 @@
     state.inventory = items;
     document.querySelectorAll('[data-verification-item]').forEach(label => { label.textContent = label.dataset.verificationReturned === 'true' ? 'Returned' : specialVerificationLabel(label.dataset.verificationItem, label.dataset.verificationStatus); });
     renderCategoryChips(); renderCatalog();
+    if (state.view === 'home') renderHomeSummary();
   }
   function loadInventory(options = {}) {
     const source = readSource(), revision = readDataRevision(), generation = readGeneration;
@@ -1121,7 +1266,7 @@
       writeSnapshot(entry.key, entry.cache);
       window.__meaInventoryDebugError = null;
       paintInventory(items); window.meaReconcileCart?.();
-      setInventorySync('Updated ' + new Date(entry.syncedAt).toLocaleTimeString());
+      setInventorySync('Updated ' + new Date(entry.syncedAt).toLocaleTimeString([], {hour:'numeric',minute:'2-digit'}));
       return items;
     }).catch(error => {
       if (!current()) return;
@@ -1136,6 +1281,7 @@
 
   function refreshActiveReadData() {
     if (document.hidden || !navigator.onLine) return;
+    if (state.view === 'home') scheduleHistoryPrefetch();
     if (state.view === 'catalog' || state.view === 'cart') loadInventory();
     if (state.view === 'history') renderHistory();
   }
@@ -1150,6 +1296,27 @@
   // instead of scrolling or guessing a search term — built from whatever
   // categories actually exist in the sheet right now, so it never goes
   // stale relative to the data.
+  function sizeCategories() {
+    const row = document.getElementById('category-chip-row');
+    const button = document.getElementById('all-categories');
+    if (!row?.clientWidth || row.classList.contains('expanded')) return;
+    button.hidden = row.scrollWidth <= (row.parentElement?.clientWidth || row.clientWidth) + 1;
+    markCategoryEnd(row);
+  }
+  function markCategoryEnd(row) {
+    row.classList.toggle('more-ahead',row.scrollLeft + row.clientWidth + 1 < row.scrollWidth);
+  }
+  function setCategoriesExpanded(expanded) {
+    const row = document.getElementById('category-chip-row');
+    const button = document.getElementById('all-categories');
+    row.classList.toggle('expanded',expanded);
+    button.setAttribute('aria-expanded',String(expanded));
+    button.setAttribute('aria-label',expanded ? 'Show fewer categories' : 'Show all categories');
+    if (!expanded) {
+      sizeCategories();
+      row.querySelector('.active')?.scrollIntoView?.({block:'nearest',inline:'nearest'});
+    }
+  }
   function renderCategoryChips() {
     const row = document.getElementById('category-chip-row');
     if (!row) return;
@@ -1157,18 +1324,25 @@
       state.inventory.map(i => (i.category || '').trim()).filter(Boolean)
     )).sort((a, b) => a.localeCompare(b));
 
-    if (!categories.length) { row.innerHTML = ''; return; }
+    if (!categories.length) { row.innerHTML = ''; document.getElementById('all-categories').hidden = true; return; }
     if (!categories.includes(state.catalogCategory)) state.catalogCategory = 'all';
 
-    const chip = (value, label) => `<button type="button" class="category-chip${state.catalogCategory === value ? ' active' : ''}" data-category="${escapeAttr(value)}">${escapeHtml(label)}</button>`;
-    row.innerHTML = chip('all', 'All') + categories.map(c => chip(c, c)).join('');
-
+    const chip = (value, label) => {
+      const active = state.catalogCategory === value;
+      return `<button type="button" class="category-chip${active ? ' active' : ''}" aria-pressed="${active}" data-category="${escapeHtml(value)}">${escapeHtml(label)}</button>`;
+    };
+    row.innerHTML = chip('all','All supplies') + categories.map(c => chip(c,c)).join('');
+    sizeCategories();
     row.querySelectorAll('.category-chip').forEach(btn => {
-      btn.addEventListener('click', () => {
+      btn.onclick = () => {
         state.catalogCategory = btn.dataset.category;
-        row.querySelectorAll('.category-chip').forEach(b => b.classList.toggle('active', b === btn));
+        row.querySelectorAll('.category-chip').forEach(b => {
+          b.classList.toggle('active',b===btn);
+          b.setAttribute('aria-pressed', String(b===btn));
+        });
+        setCategoriesExpanded(false);
         renderCatalog();
-      });
+      };
     });
   }
 
@@ -1185,26 +1359,29 @@
           .join('');
         window.meaRestoreFields?.();
 
-        const historySelect = document.getElementById('history-project-select');
-        if (historySelect) {
-          const placeholder = historySelect.querySelector('option[value=""]');
-          historySelect.innerHTML = (placeholder ? placeholder.outerHTML : '<option value="">Project/Dept</option>') +
-            state.projectOptions
-              .filter(opt => opt !== 'Personal')
-              .map(opt => `<option value="${escapeHtml(opt)}">${escapeHtml(opt)}</option>`)
-              .join('');
-        }
+        // History gets its own authorized list from the history response.
       })
       .withFailureHandler(() => {})
       .getProjectOptions();
   }
 
   function bindCatalogToggle() {
+    document.getElementById('all-categories').onclick = event => setCategoriesExpanded(event.currentTarget.getAttribute('aria-expanded')!=='true');
+    const categories = document.getElementById('category-chip-row');
+    categories.addEventListener('scroll',() => markCategoryEnd(categories),{passive:true});
+    categories.addEventListener('focusin',event => {
+      if (!categories.classList.contains('expanded') && event.target.matches(':focus-visible')) {
+        event.target.scrollIntoView({block:'nearest',inline:'center'});
+      }
+    });
+    window.addEventListener('resize',sizeCategories);
+    document.fonts?.ready.then(sizeCategories);
     document.getElementById('format-grid-btn').addEventListener('click', () => setCatalogFormat('grid'));
     document.getElementById('format-list-btn').addEventListener('click', () => setCatalogFormat('list'));
 
     const searchInput = document.getElementById('catalog-search');
     const clearBtn = document.getElementById('catalog-search-clear');
+    try { if (localStorage.getItem('mea_catalog_display')==='list') setCatalogFormat('list'); } catch (_) {}
     searchInput.addEventListener('input', (e) => {
       state.catalogSearch = e.target.value;
       clearBtn.style.display = e.target.value ? 'flex' : 'none';
@@ -1226,9 +1403,11 @@
 
   function setCatalogFormat(format) {
     state.catalogFormat = format;
+    try { localStorage.setItem('mea_catalog_display',format); } catch (_) {}
+    for(const name of ['grid','list']) document.getElementById('format-'+name+'-btn').setAttribute('aria-pressed',String(name===format));
     document.getElementById('format-grid-btn').classList.toggle('active', format === 'grid');
     document.getElementById('format-list-btn').classList.toggle('active', format === 'list');
-    renderCatalog();
+    if (inventoryRead || state.inventory.length) renderCatalog();
   }
 
   // Returns state.inventory filtered by the search box (matches title,
@@ -1244,7 +1423,7 @@
 
     if (q) {
       items = items.filter(item => {
-        const haystack = [item.title, item.category, item.location, item.notes]
+        const haystack = [item.title, item.itemCode, item.category, item.location, item.notes]
           .filter(Boolean).join(' ').toLowerCase();
         return haystack.includes(q);
       });
@@ -1259,6 +1438,48 @@
       sorted.sort((a, b) => (a.location || '').localeCompare(b.location || '') || a.title.localeCompare(b.title));
     }
     return sorted;
+  }
+
+  // Icons are wayfinding aids only. Fulfilment rules always come from the catalog.
+  const SUPPLY_MARKS = [
+    [/marker|pen\b|pencil|highlighter/i,'pen','mint'],
+    [/tape|glue|adhesive/i,'tape','honey'],
+    [/walkie|radio/i,'radio','iris'],
+    [/scissors|cutter/i,'scissors','coral'],
+    [/cord|usb|adapter|cable|charger|plug/i,'plug','blue'],
+    [/speaker|microphone/i,'speaker','iris'],
+    [/clip|stapler|pins\b/i,'clip','blue'],
+    [/\bids?\b|lanyard|badge/i,'id','mint'],
+    [/paper|notes?|sheet/i,'paper','honey'],
+    [/folder|envelope/i,'folder','honey'],
+    [/tag|sign|ticket/i,'tag','coral']
+  ];
+  function supplySymbol(item) {
+    const [,icon,tint] = SUPPLY_MARKS.find(([expression]) => expression.test(item.title)) || [null,'box','mint'];
+    return '<span class="supply-symbol '+tint+'">'+uiIcon(icon)+'</span>';
+  }
+
+  function recordedQuantity(item) {
+    const raw = item.qtyDisplay ?? item.qtyAvailable;
+    const special = MeaCart.requiresManualVerification(item);
+    if (special && /^\d+$/.test(raw)) return raw+' recorded';
+    return MeaCart.availability(raw, special).text;
+  }
+  function catalogItem(item) {
+    const special = MeaCart.requiresManualVerification(item);
+    const inCart = cartQty(item.id);
+    const grid = state.catalogFormat === 'grid';
+    const count = recordedQuantity(item);
+    return `<button type="button" class="${grid?'item-card':'item-row'}${inCart?' selected':''}" data-supply-id="${escapeHtml(item.id)}" aria-haspopup="dialog">
+      ${supplySymbol(item)}
+      <span class="item-info">
+        <strong class="item-title">${escapeHtml(item.title)}</strong>
+        <span class="item-location">${uiIcon('pin')}${escapeHtml(item.location || 'Location unassigned')}</span>
+      </span>
+      <span class="item-qty${item.qtyAvailable===0?' quantity-check':''}">${escapeHtml(count)}</span>
+      <span class="item-meta-row">${special ? '<span class="item-badge-approval">'+escapeHtml(approvalDepartment(item))+' approval required</span><span>Borrow only</span>' : 'Borrow or consume'}</span>
+      <span class="item-affordance">${inCart ? '<span class="in-cart-badge">'+inCart+' in cart</span>' : uiIcon('plus')}</span>
+    </button>`;
   }
 
   function renderCatalog() {
@@ -1276,22 +1497,6 @@
       ? `<div class="inventory-status-banner inventory-refresh-error" role="status">Could not refresh supplies. ${escapeHtml(debugMsg)}</div>`
       : '';
     const countEl = document.getElementById('catalog-result-count');
-    const itemMetaHtml = (item) => {
-      const needsApproval = MeaCart.requiresManualVerification(item);
-      const qtyText = MeaCart.availability(item.qtyDisplay ?? item.qtyAvailable, needsApproval).text;
-      const actionLabel = needsApproval ? 'Borrow only' : item.actionLabel || 'Borrow or consume';
-      const approvalHtml = needsApproval
-        ? '<span class="item-badge manual-verification item-badge-approval">SUS approval required</span>'
-        : '';
-      return `
-        <div class="item-qty">${escapeHtml(qtyText)}</div>
-        <div class="item-meta-row">
-          <span class="item-badge item-badge-action">${escapeHtml(actionLabel)}</span>
-          ${approvalHtml}
-        </div>
-        <div class="item-location">${escapeHtml(item.location || 'Location unassigned')}</div>`;
-    };
-
     if (!state.inventory.length) {
       if (!debugMsg && window.meaRenderEmptyCatalogGame) {
         container.className = 'item-grid';
@@ -1312,7 +1517,7 @@
     if (countEl) {
       countEl.textContent = filtered
         ? visible.length + (visible.length === 1 ? ' item found' : ' items found')
-        : visible.length + (visible.length === 1 ? ' supply available' : ' supplies available') + ' · Tap an item to borrow or consume';
+        : visible.length + (visible.length === 1 ? ' item' : ' items');
     }
 
     if (!visible.length) {
@@ -1326,26 +1531,11 @@
       return;
     }
 
-    if (state.catalogFormat === 'grid') {
-      container.className = 'item-grid';
-      container.innerHTML = statusHtml + visible.map(item => `
-        <div class="item-card" role="button" tabindex="0" onclick="openItemSheet('${escapeAttr(item.id)}')">
-          <div class="item-title">${escapeHtml(item.title)}</div>
-          ${itemMetaHtml(item)}
-          ${cartQty(item.id) ? `<span class="in-cart-badge">${cartQty(item.id)} in cart</span>` : ''}
-        </div>
-      `).join('');
-    } else {
-      container.className = 'item-list';
-      container.innerHTML = statusHtml + visible.map(item => `
-        <div class="item-row" role="button" tabindex="0" onclick="openItemSheet('${escapeAttr(item.id)}')">
-          <div class="item-info">
-            <div class="item-title">${escapeHtml(item.title)}</div>
-            ${itemMetaHtml(item)}
-          </div>
-          ${cartQty(item.id) > 0 ? `<div class="in-cart-badge">${cartQty(item.id)} in cart</div>` : ''}
-        </div>
-      `).join('');
+    const focused = document.activeElement?.dataset?.supplyId;
+    container.className = state.catalogFormat === 'grid' ? 'item-grid' : 'item-list';
+    container.innerHTML = statusHtml + visible.map(catalogItem).join('');
+    if (focused && state.view === 'catalog') {
+      [...container.querySelectorAll('[data-supply-id]')].find(button => button.dataset.supplyId===focused)?.focus({preventScroll:true});
     }
   }
 
@@ -1358,6 +1548,7 @@
     if (clearBtn) clearBtn.style.display = 'none';
     renderCategoryChips();
     renderCatalog();
+    searchInput?.focus();
   }
 
   /* ---------------- Contacts (shared by the Help view and the Contact modal) ----------------
@@ -1387,25 +1578,10 @@
   function renderContacts() {
     const html = CONTACTS.map(contactRowHtml).join('');
     const help = document.getElementById('help-contact-list');
-    const modal = document.getElementById('modal-contact-list');
     if (help) help.innerHTML = html;
-    if (modal) modal.innerHTML = html;
   }
 
-  /* ---------------- Contact modal ---------------- */
-
-  function bindModal() {
-    document.getElementById('modal-close-btn').addEventListener('click', () => toggleModal(false));
-    document.getElementById('modal-backdrop').addEventListener('click', e => {
-      if (e.target.id === 'modal-backdrop') toggleModal(false);
-    });
-  }
-
-  function toggleModal(show) {
-    document.getElementById('modal-backdrop').classList.toggle('show', show);
-  }
-
-  /* ---------------- Install App (PWA) ---------------- */
+  /* ---------------- PWA installation ---------------- */
 
   let deferredInstallPrompt = null;
 
@@ -1509,37 +1685,13 @@
 
   /* ---------------- Utils ---------------- */
 
-  // A curated set of colors that all sit comfortably on the app's dark teal
-  // background and stay readable with white text — used to give every
-  // distinct storage location its own consistent, recognizable color.
-  const LOCATION_PALETTE = [
-    '#1a6b6b', '#2a5d9d', '#6b4fa0', '#9d3f6b', '#a05a2a',
-    '#5c7a2a', '#2a9d6e', '#4a4a9d', '#9d6b2a', '#2a7d9d',
-    '#7a3f9d', '#3f9d5a'
-  ];
-
-  function locationColor(location) {
-    if (!location) return '#3a4a52'; // neutral slate for unassigned items
-    let hash = 0;
-    for (let i = 0; i < location.length; i++) {
-      hash = (hash * 31 + location.charCodeAt(i)) >>> 0;
-    }
-    return LOCATION_PALETTE[hash % LOCATION_PALETTE.length];
-  }
-
-  function locationTag(location) {
-    const text = location && location.trim() ? location.trim() : 'Unassigned';
-    const color = locationColor(location);
-    return `<div class="loc-tag" style="background:${color}" title="${escapeAttr(text)}">${escapeHtml(text)}</div>`;
-  }
-
   function escapeHtml(str) {
     return String(str).replace(/[&<>"']/g, m => ({
       '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
     }[m]));
   }
   function escapeAttr(str) {
-    return String(str).replace(/'/g, "\\'");
+    return escapeHtml(str);
   }
 
   function getTrackerToken() {

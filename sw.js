@@ -1,16 +1,26 @@
-// MEA App â€” Service Worker
+// MEA App — Service Worker
 // Network-first for the app shell so deployments show up immediately.
 // Cache is only used as an offline fallback, never as the primary source.
 // NFC scanning and Google Sheets requests always go live, never cached.
 
 const CACHE_PREFIX = 'mea-app:' + self.registration.scope + ':';
-const CACHE_NAME = CACHE_PREFIX + 'mea-app-v45';
+const CACHE_NAME = CACHE_PREFIX + 'mea-app-v47';
 const APP_SHELL = [
   './',
   './index.html',
   './mobile-viewport.js',
   './id-tracker.html',
   './tracker-ui.css',
+  './ui-icons.js',
+  './supplies.css',
+  './fonts/plus-jakarta-sans.woff2',
+  './brand/supply-crate.svg',
+  './icons/ui/close.svg',
+  './icons/ui/share.svg',
+  './icons/ui/search.svg',
+  './icons/ui/plus.svg',
+  './icons/ui/messenger.svg',
+  './icons/ui/telegram.svg',
   './icons/ui/archive-box.svg',
   './icons/ui/folder.svg',
   './icons/ui/user.svg',
@@ -35,7 +45,17 @@ const APP_SHELL = [
   './dashboard-model.js',
   './dashboard.js',
   './manifest.json',
+  './icons/favicon-32.png',
+  './icons/favicon-64.png',
+  './icons/apple-touch-icon.png',
+  './icons/icon-72.png',
+  './icons/icon-96.png',
+  './icons/icon-128.png',
+  './icons/icon-144.png',
+  './icons/icon-152.png',
   './icons/icon-192.png',
+  './icons/icon-384.png',
+  './icons/icon-maskable-512.png',
   './icons/icon-512.png'
 ];
 
@@ -65,7 +85,7 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   const scope = new URL(self.registration.scope);
 
-  // Never touch Google Apps Script requests â€” always go live, never cached
+  // Never touch Google Apps Script requests — always go live, never cached
   if (url.hostname.includes('script.google.com')) {
     return;
   }

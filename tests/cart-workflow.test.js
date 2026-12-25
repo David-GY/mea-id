@@ -483,7 +483,7 @@ test('declining sends no email and email failure does not undo acceptance',()=>{
  for(const status of ['DECLINED','VERIFIED']) {
   const f=fixture();f.tabs['Special Inventory'].rows.push(['','Radio','6','Cabinet','FIN','','ITEM-fail-email']);
   const loan=f.request('submitSpecialRequest',f.order({items:[{id:'ITEM-fail-email',qty:1}]}));
-  f.trackerTabs.ACCESS.rows.push(['100002','Two','Admin']);f.context.GmailApp.sendEmail=()=>{throw Error('Mail quota');};
+  f.trackerTabs.ACCESS.rows.push(['100002','Two','Admin']);f.context.invSpecialAcceptanceReceipt_=()=>{throw Error('Receipt preparation failed');};
   const r=f.request('specialRequestReview',{idToken:'two',recordId:loan.recordIds[0],expectedRevision:0,status,note:'Collect tomorrow.',clientId:'email-status'});
   assert.equal(r.ok,true);if(status==='VERIFIED')assert.equal(r.emailStatus,'FAILED');
   assert.equal(f.context.invHistory_().find(r=>r.recordId===loan.recordIds[0]).requestStatus,status);
@@ -506,4 +506,72 @@ test('normal borrow consume and return emails use the shared transparent-logo re
   assert.match(options.htmlBody,/Project\/Dept: SUS/);assert.match(options.htmlBody,/cid:meaFooter/);
   assert.doesNotMatch(plain,/Verifier notes/);
  }
+});
+
+test('padded and legacy retry keys match the original owner and immutable order exactly once',()=>{
+  const f=fixture(), payload=f.order({clientId:'  padded-123  '});
+  const saved=f.request('submitOrder',payload), rows=f.tabs._MEA_EVENTS.rows;
+  assert.equal(saved.ok,true);
+  assert.equal(rows[1][0],'padded-123');
+  const original=JSON.parse(rows[1][2]);
+  assert.equal(original.clientId,'padded-123');
+  rows[1][2]=JSON.stringify({...original,clientId:' padded-123 '});
+  assert.equal(f.request('submitOrder',{...payload,clientId:'padded-123'}).reference,saved.reference);
+  assert.equal(f.request('submitOrder',{...payload,idNumber:'100002'}).ok,false);
+  assert.equal(f.request('submitOrder',{...payload,project:'Changed'}).code,'CHANGED_REQUEST');
+  assert.equal(rows.length,2);
+  rows.push([...rows[1]]);
+  assert.equal(f.request('submitOrder',payload).code,'CONFLICT');
+  assert.equal(rows.length,3);
+  assert.equal(f.mail(),1);
+});
+
+function approvalFixture() {
+  const f=fixture();
+  f.tabs['Special Inventory'].rows.push(['','Radio','6','Cabinet','SUS','','ITEM-radio']);
+  f.trackerTabs.ACCESS.rows.push(['100002','Two','Admin']);
+  const item=f.request('submitSpecialRequest',f.order({clientId:'special-111',items:[{id:'ITEM-radio',qty:1,reason:'Event'}]}));
+  const review={idToken:'two',recordId:item.recordIds[0],expectedRevision:0,status:'VERIFIED',clientId:' approve-1 '};
+  const submit=(change={})=>f.request('specialRequestReview',{...review,...change});
+  return {f,submit};
+}
+
+for (const outcome of ['SENT','FAILED','UNCERTAIN','LEDGER_OFFLINE']) {
+  test('lost approval reply preserves the decision and receipt proof for '+outcome,()=>{
+    const {f,submit}=approvalFixture();
+    if(outcome==='FAILED') f.context.invSpecialAcceptanceReceipt_=()=>{throw Error('Cannot prepare message');};
+    if(outcome==='UNCERTAIN') {
+      const dispatch=f.context.GmailApp.sendEmail;
+      f.context.GmailApp.sendEmail=(...args)=>{dispatch(...args);throw Error('Dispatch response lost');};
+    }
+    if(outcome==='LEDGER_OFFLINE') f.context.invEnsure_=()=>{throw Error('Receipt log unavailable');};
+    const first=submit();
+    assert.equal(first.emailStatus,outcome==='LEDGER_OFFLINE'?'SENT':outcome);
+    assert.equal(submit({clientId:'approve-1'}).emailStatus,outcome==='LEDGER_OFFLINE'?'UNCERTAIN':outcome);
+    assert.equal(submit({note:'Changed'}).code,'CHANGED_REQUEST');
+    assert.equal(submit({idToken:'one'}).ok,false);
+    assert.equal(f.tabs._MEA_EVENTS.rows.length,3);
+    assert.equal(f.mail(),outcome==='FAILED'?0:1);
+  });
+}
+
+test('a queued approval switches from pending to sent on replay without a second email',()=>{
+  const {f,submit}=approvalFixture();
+  f.context.invEnsure_(f.context.invBook_(), '_MEA_RECEIPTS', ['Journal row','Event ID','Status','Updated at','Attempts']);
+  f.properties.MEA_RECEIPT_CURSOR='3';
+  assert.equal(submit().emailStatus,'PENDING');
+  assert.equal(submit().emailStatus,'PENDING');
+  assert.equal(f.mail(),0);
+  assert.equal(f.context.runInventoryReceiptWorker().processed,1);
+  assert.equal(submit().emailStatus,'SENT');
+  assert.equal(f.mail(),1);
+});
+
+test('failed trigger creation keeps the existing delivery mode intact',()=>{
+  const f=fixture();
+  f.context.ScriptApp={getProjectTriggers:()=>[],newTrigger:()=>{throw Error('Trigger quota');}};
+  assert.throws(()=>f.context.setupInventoryReceiptWorker(),/Trigger quota/);
+  assert.equal(f.properties.MEA_RECEIPT_CURSOR,undefined);
+  assert.equal(f.request('submitOrder',f.order()).ok,true);
+  assert.equal(f.mail(),1);
 });

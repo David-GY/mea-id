@@ -1,13 +1,13 @@
 {
   "name": "MEA",
   "short_name": "MEA App",
-  "description": "Management Engineering Association — NFC-based asset ID tracker",
+  "description": "Request and return MEA Room supplies with SUScart, track member IDs and check project readiness.",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
-  "orientation": "portrait",
-  "background_color": "#0a3535",
-  "theme_color": "#0a3535",
+  "orientation": "any",
+  "background_color": "#092b2a",
+  "theme_color": "#092b2a",
   "icons": [
     { "src": "icons/icon-72.png",  "sizes": "72x72",   "type": "image/png", "purpose": "any" },
     { "src": "icons/icon-96.png",  "sizes": "96x96",   "type": "image/png", "purpose": "any" },
